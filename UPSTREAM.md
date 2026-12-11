@@ -3,9 +3,9 @@
 - **Upstream:** https://github.com/Skyfay/DBackup
 - **Maintained downstream:** https://github.com/X1pheR/DBackup
 - **Fork baseline:** `v3.4.0`
-- **Installed production release:** `v3.4.0-x1pher.10` (do not infer that this source candidate is deployed)
+- **Installed production release:** `v3.4.0-x1pher.11` (do not infer that this source candidate is deployed)
 - **Candidate source baseline:** downstream `main` at `90438a74360ff202f91c6ab0a4b8877a5568a488`
-- **Review date:** 2026-11-11
+- **Review date:** 2026-12-11
 
 ## Machine-readable retained patch inventory
 
@@ -74,7 +74,8 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "DB-P01",
         "DB-P02",
         "DB-P05",
-        "DB-P08"
+        "DB-P08",
+        "DB-P09"
       ],
       "exit_when": "Remove the X1pheR release workflow, package version suffix and GHCR deployment once all required fixes exist in an immutable official release and representative backup, restore and rollback acceptance plus consumer migration pass."
     },
@@ -89,6 +90,17 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "issue": "https://github.com/Skyfay/DBackup/issues/206",
       "pr": "https://github.com/Skyfay/DBackup/pull/208",
       "pr_state": "merged"
+    },
+    {
+      "id": "DB-P09",
+      "kind": "upstream",
+      "scope": "Null-safe archive listing fallback for jobs with no single source; preserve unknown archive metadata and independent rows",
+      "local_commits": [
+        "73c64a39a9921bf42a3d21e76a61a230548e6627"
+      ],
+      "checked_on": "2026-12-11",
+      "pr": "https://github.com/Skyfay/DBackup/pull/247",
+      "pr_state": "open"
     }
   ]
 }
