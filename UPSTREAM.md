@@ -25,10 +25,10 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "d4003290"
       ],
-      "checked_on": "2026-11-09",
+      "checked_on": "2026-12-11",
       "issue": "https://github.com/Skyfay/DBackup/issues/184",
       "pr": "https://github.com/Skyfay/DBackup/pull/185",
-      "pr_state": "draft"
+      "pr_state": "closed"
     },
     {
       "id": "DB-P02",
@@ -37,7 +37,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "8fe545b2"
       ],
-      "checked_on": "2026-11-09",
+      "checked_on": "2026-12-11",
       "issue": "https://github.com/Skyfay/DBackup/issues/186",
       "pr": "https://github.com/Skyfay/DBackup/pull/187",
       "pr_state": "draft"
@@ -54,7 +54,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "7be5ac69",
         "1eccf083"
       ],
-      "checked_on": "2026-11-09",
+      "checked_on": "2026-12-11",
       "issue": "https://github.com/Skyfay/DBackup/issues/182",
       "pr": "https://github.com/Skyfay/DBackup/pull/183",
       "pr_state": "draft"
@@ -68,7 +68,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "840e5526",
         "90438a74"
       ],
-      "checked_on": "2026-11-09",
+      "checked_on": "2026-12-11",
       "temporary": true,
       "depends_on": [
         "DB-P01",
@@ -86,7 +86,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "f7a67c91"
       ],
-      "checked_on": "2026-11-11",
+      "checked_on": "2026-12-11",
       "issue": "https://github.com/Skyfay/DBackup/issues/206",
       "pr": "https://github.com/Skyfay/DBackup/pull/208",
       "pr_state": "merged"
@@ -100,7 +100,8 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       ],
       "checked_on": "2026-12-11",
       "pr": "https://github.com/Skyfay/DBackup/pull/247",
-      "pr_state": "open"
+      "pr_state": "open",
+      "issue": "https://github.com/Skyfay/DBackup/issues/248"
     }
   ]
 }
@@ -110,7 +111,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
 
 | Patch | Current source situation | Required exit before downstream release |
 | --- | --- | --- |
-| DB-P01 | Genuine [issue #184](https://github.com/Skyfay/DBackup/issues/184) / draft [PR #185](https://github.com/Skyfay/DBackup/pull/185), still maintained | Preserve working nested-parent behavior; verify with target SMB servers; track maintainer review. |
+| DB-P01 | [Issue #184](https://github.com/Skyfay/DBackup/issues/184) closed completed; [PR #185](https://github.com/Skyfay/DBackup/pull/185) closed unmerged. Upstream maintainer confirms v5.0.0 covers nested parent creation and leading slash compatibility, but clearer mkdir failure detection remains outstanding. | Retained 3.4.0 patch is not proven fully released; reconcile exact scope and supported upstream contribution or migration before another downstream release. |
 | DB-P02 | Genuine [issue #186](https://github.com/Skyfay/DBackup/issues/186) / draft [PR #187](https://github.com/Skyfay/DBackup/pull/187) | Keep source-tree connection semantics distinct from transfer multiplexing; validate server-family constraints. |
 | **DB-P03 — retired in local candidate** | Removed downstream-only transfer multiplexing and retry behavior; restored exact upstream SFTP transfer-session pooling while preserving DB-P02 source-tree fix. Original [issue #188](https://github.com/Skyfay/DBackup/issues/188) remains history. | 2026-11-10 local rollback focused regression passed **77/77 SFTP tests + ESLint**. No production promotion yet. This retired patch is no longer a retained source divergence. |
 | **DB-P04 — retired in local candidate** | Accepted upstream-intended skip of inaccessible child folders (issue [#181](https://github.com/Skyfay/DBackup/issues/181)); root failures still fatal. Full and incremental archives are kept directly inside one directory per chain. | Proportionate composite verification: real Samba 4/4, SMB unit 33/33, actual retention-runner tests 16/16 including inaccessible-chain deletion guard, chain safety 4/4, full-chain recovery 5/5 and scoped ESLint. Inaccessible folders remain invisible to retention until permissions recover; no production deployment and no claim of a single live end-to-end destructive retention run. |
@@ -118,6 +119,8 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
 | **DB-P06 — retired in local candidate** | Removed separate manual exact-tag recovery dispatch; GitHub Actions native rerun preserves original GITHUB_SHA/GITHUB_REF (GitHub docs). Existing tag-push preflight still rejects mismatched commit and remains part of temporary downstream release integrity. Original upstream [issue #189](https://github.com/Skyfay/DBackup/issues/189) preserved as history. | No custom rerun helper necessary; existing native rerun is supported for up to 30 days after initial workflow run. No runtime or release activation; verify workflow contract before publication. |
 | **DB-P07 — temporary distribution** | X1pheR version suffix, exact GHCR tags and release workflow exist only to ship needed upstream-bound patches DB-P01/02/05/08 before an equivalent official release. This is release identity, not intentional product divergence. | Preserve current exact tag/SHA integrity and existing release tests. After upstream releases the needed fixes, verify source, backup/restore, rollback and deployment consumers, then retire fork image/version/workflow. No general patch or product-divergence waiver. |
 | DB-P08 | Genuine [issue #206](https://github.com/Skyfay/DBackup/issues/206) / [PR #208](https://github.com/Skyfay/DBackup/pull/208), merged into upstream `dev` on 2026-11-10 | Fork candidate still ships its earlier conservative fail-closed guard (`f7a67c91`); the reworked upstream PR head `0bf62a167e2448ca7a6e9bc4d60430a80b07a5bd` passed full `pnpm validate`. No suitable official release or 3.4.x backport is verified. The newer folder-scoped implementation is **not** part of this candidate; downstream release requires its own backup/restore acceptance. |
+
+| DB-P09 | [Issue #248](https://github.com/Skyfay/DBackup/issues/248) and [PR #247](https://github.com/Skyfay/DBackup/pull/247), open. Null-safe fallback preserves listing and marks unknown source metadata without claiming integrity. | Exact source regression and hosted CI; verify actual live inventory on both destinations after accepted release. |
 
 ### DB-P04 isolated acceptance checkpoint — 2026-11-10
 
