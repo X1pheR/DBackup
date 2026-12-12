@@ -40,8 +40,6 @@ export type RichFileInfo = FileInfo & {
     trigger?: { type: string; actor?: string };
     checksum?: string;
     checksumMd5?: string;
-    /** True only when size/mtime came from a destination listing, not upload bookkeeping. */
-    remoteStatObserved?: boolean;
     /** True for seekable (v2) archives, which carry a file index and can be browsed and restored file by file. */
     hasFileIndex?: boolean;
     /** Whether the backup stores everything or only what changed. Set for every backup with metadata. */
@@ -448,20 +446,19 @@ export class StorageService {
         const newFiles = remoteBackups.filter(f => !cachedPathSet.has(f.path));
 
         // An unchanged path does not imply unchanged bytes. Keep expected sidecar
-        // metadata, but invalidate previous verification when remote stat differs.
+        // metadata, but invalidate a cached verification pass when remote size differs.
         let changed = 0;
         let updatedFiles = cachedFiles.filter(f => !removedPaths.has(f.path)).map(file => {
             const remote = remoteByPath.get(file.path)!;
             const sizeChanged = file.size !== remote.size;
             const mtimeChanged = new Date(file.lastModified).getTime() !== new Date(remote.lastModified).getTime();
-            const modified = sizeChanged || (file.remoteStatObserved === true && mtimeChanged);
-            if (!sizeChanged && !mtimeChanged && file.remoteStatObserved === true) return file;
+            if (!sizeChanged && !mtimeChanged) return file;
             changed++;
             return { ...file, size: remote.size, lastModified: remote.lastModified,
-                remoteStatObserved: true,
-                // Runner timestamps are synthetic until the first listing establishes
-                // a baseline. Preserve negative verification evidence; never infer a pass.
-                verification: modified && file.verification?.passed ? undefined : file.verification };
+                // Some adapters and the upload runner synthesize mtimes. Only an
+                // actual size difference invalidates a cached pass; preserve failed
+                // verification evidence. Same-size corruption still requires hashing.
+                verification: sizeChanged && file.verification?.passed ? undefined : file.verification };
         });
 
         if (newFiles.length > 0) {
@@ -497,7 +494,7 @@ export class StorageService {
                 }
             });
 
-            const enrichedNew = newFiles.map(f => ({ ...this.enrichSingleFile(f, metadataMap, jobMap, executionMap), remoteStatObserved: true }));
+            const enrichedNew = newFiles.map(f => this.enrichSingleFile(f, metadataMap, jobMap, executionMap));
             updatedFiles = [...updatedFiles, ...enrichedNew];
         }
 
@@ -616,7 +613,7 @@ export class StorageService {
             }
         });
 
-        const results = backups.map(file => ({ ...this.enrichSingleFile(file, metadataMap, jobMap, executionMap), remoteStatObserved: true }));
+        const results = backups.map(file => this.enrichSingleFile(file, metadataMap, jobMap, executionMap));
 
         // Persist to cache (full list without typeFilter applied)
         const jsonStr = serializeCachedListing(results, scannedAt);

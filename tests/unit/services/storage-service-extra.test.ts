@@ -564,7 +564,7 @@ describe('StorageService - extra coverage', () => {
     describe('native remote scan evidence', () => {
         const originalTime = new Date('2026-01-01T00:00:00Z');
         const cached = { name: 'proof.tar', path: 'proof.tar', size: 100,
-            lastModified: originalTime, remoteStatObserved: true, checksum: 'expected',
+            lastModified: originalTime, checksum: 'expected',
             verification: { verifiedAt: originalTime.toISOString(), passed: true, trigger: 'manual' } };
 
         beforeEach(() => {
@@ -600,27 +600,19 @@ describe('StorageService - extra coverage', () => {
             expect(Date.parse(written().scannedAt)).toBeGreaterThan(originalTime.getTime());
         });
 
-        it('establishes first authoritative mtime without invalidating successful upload verification', async () => {
-            prismaMock.storageListCache.findUnique.mockResolvedValue({
-                adapterConfigId: 'conf-123', cachedAt: originalTime,
-                filesJson: JSON.stringify({ v: CACHE_SCHEMA_VERSION, files: [{ ...cached, remoteStatObserved: undefined }] }),
-            } as any);
+        it('synthetic runner or adapter mtime changes do not invalidate verification', async () => {
             const remote = { name: cached.name, path: cached.path, size: cached.size,
                 lastModified: new Date(originalTime.getTime() + 2000) };
             vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
             await service.reconcileStorageListCache('conf-123');
             const row = written().files[0];
-            expect(row.remoteStatObserved).toBe(true);
             expect(row.lastModified).toBe(remote.lastModified.toISOString());
             expect(row.verification.passed).toBe(true);
         });
 
-        it('authoritative mtime change invalidates cached pass but preserves known failed verification', async () => {
-            const remote = { name: cached.name, path: cached.path, size: cached.size,
-                lastModified: new Date(originalTime.getTime() + 2000) };
+        it('size change preserves known failed verification', async () => {
+            const remote = { name: cached.name, path: cached.path, size: 40, lastModified: originalTime };
             vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
-            await service.reconcileStorageListCache('conf-123');
-            expect(written().files[0].verification).toBeUndefined();
             prismaMock.storageListCache.findUnique.mockResolvedValue({
                 adapterConfigId: 'conf-123', cachedAt: originalTime,
                 filesJson: JSON.stringify({ v: CACHE_SCHEMA_VERSION, files: [{ ...cached, verification: { ...cached.verification, passed: false } }] }),
