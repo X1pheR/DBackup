@@ -5,7 +5,7 @@
 - **Fork baseline:** `v3.4.0`
 - **Installed production release:** `v3.4.0-x1pher.11` (do not infer that this source candidate is deployed)
 - **Candidate source baseline:** downstream `main` at `90438a74360ff202f91c6ab0a4b8877a5568a488`
-- **Review date:** 2026-12-11
+- **Review date:** 2026-12-12
 
 ## Machine-readable retained patch inventory
 
@@ -21,14 +21,15 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
     {
       "id": "DB-P01",
       "kind": "upstream",
-      "scope": "SMB recursive destination parent creation within the configured root",
+      "scope": "SMB recursive destination parent creation within the configured root; explicit mkdir NT_STATUS failure and no failed-folder cache",
       "local_commits": [
-        "d4003290"
+        "d4003290",
+        "88091b2c75d3f20d873268052f8032ed73e120fb"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "issue": "https://github.com/Skyfay/DBackup/issues/184",
-      "pr": "https://github.com/Skyfay/DBackup/pull/185",
-      "pr_state": "closed"
+      "pr": "https://github.com/Skyfay/DBackup/pull/249",
+      "pr_state": "open"
     },
     {
       "id": "DB-P02",
@@ -37,7 +38,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "8fe545b2"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "issue": "https://github.com/Skyfay/DBackup/issues/186",
       "pr": "https://github.com/Skyfay/DBackup/pull/187",
       "pr_state": "draft"
@@ -54,7 +55,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "7be5ac69",
         "1eccf083"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "issue": "https://github.com/Skyfay/DBackup/issues/182",
       "pr": "https://github.com/Skyfay/DBackup/pull/183",
       "pr_state": "draft"
@@ -68,7 +69,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "840e5526",
         "90438a74"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "temporary": true,
       "depends_on": [
         "DB-P01",
@@ -86,7 +87,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "f7a67c91"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "issue": "https://github.com/Skyfay/DBackup/issues/206",
       "pr": "https://github.com/Skyfay/DBackup/pull/208",
       "pr_state": "merged"
@@ -98,7 +99,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "local_commits": [
         "73c64a39a9921bf42a3d21e76a61a230548e6627"
       ],
-      "checked_on": "2026-12-11",
+      "checked_on": "2026-12-12",
       "pr": "https://github.com/Skyfay/DBackup/pull/247",
       "pr_state": "open",
       "issue": "https://github.com/Skyfay/DBackup/issues/248"
@@ -111,7 +112,7 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
 
 | Patch | Current source situation | Required exit before downstream release |
 | --- | --- | --- |
-| DB-P01 | [Issue #184](https://github.com/Skyfay/DBackup/issues/184) closed completed; [PR #185](https://github.com/Skyfay/DBackup/pull/185) closed unmerged. Upstream maintainer confirms v5.0.0 covers nested parent creation and leading slash compatibility, but clearer mkdir failure detection remains outstanding. | Retained 3.4.0 patch is not proven fully released; reconcile exact scope and supported upstream contribution or migration before another downstream release. |
+| DB-P01 | [Issue #184](https://github.com/Skyfay/DBackup/issues/184) closed completed; prior [PR #185](https://github.com/Skyfay/DBackup/pull/185) closed unmerged because v5.0.0 implements nested creation and leading slash compatibility. Maintainer explicitly requested residual mkdir-status [follow-up #249](https://github.com/Skyfay/DBackup/pull/249), now open. | Real isolated Samba reproduced exit 0 with denied status; exact upstream/downstream methods reject, retry and preserve confirmed cache. Retain downstream containment policy; official migration still requires path compatibility and containment acceptance, not claimed equivalent. |
 | DB-P02 | Genuine [issue #186](https://github.com/Skyfay/DBackup/issues/186) / draft [PR #187](https://github.com/Skyfay/DBackup/pull/187) | Keep source-tree connection semantics distinct from transfer multiplexing; validate server-family constraints. |
 | **DB-P03 — retired in local candidate** | Removed downstream-only transfer multiplexing and retry behavior; restored exact upstream SFTP transfer-session pooling while preserving DB-P02 source-tree fix. Original [issue #188](https://github.com/Skyfay/DBackup/issues/188) remains history. | 2026-11-10 local rollback focused regression passed **77/77 SFTP tests + ESLint**. No production promotion yet. This retired patch is no longer a retained source divergence. |
 | **DB-P04 — retired in local candidate** | Accepted upstream-intended skip of inaccessible child folders (issue [#181](https://github.com/Skyfay/DBackup/issues/181)); root failures still fatal. Full and incremental archives are kept directly inside one directory per chain. | Proportionate composite verification: real Samba 4/4, SMB unit 33/33, actual retention-runner tests 16/16 including inaccessible-chain deletion guard, chain safety 4/4, full-chain recovery 5/5 and scoped ESLint. Inaccessible folders remain invisible to retention until permissions recover; no production deployment and no claim of a single live end-to-end destructive retention run. |
