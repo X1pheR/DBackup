@@ -561,6 +561,69 @@ describe('StorageService - extra coverage', () => {
         });
     });
 
+    describe('native remote scan evidence', () => {
+        const originalTime = new Date('2026-01-01T00:00:00Z');
+        const cached = { name: 'proof.tar', path: 'proof.tar', size: 100,
+            lastModified: originalTime, checksum: 'expected',
+            verification: { verifiedAt: originalTime.toISOString(), passed: true, trigger: 'manual' } };
+
+        beforeEach(() => {
+            prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
+            prismaMock.storageListCache.findUnique.mockResolvedValue({
+                adapterConfigId: 'conf-123',
+                filesJson: JSON.stringify({ v: CACHE_SCHEMA_VERSION, files: [cached], scannedAt: originalTime.toISOString() }),
+                cachedAt: originalTime,
+            } as any);
+            prismaMock.storageListCache.update.mockResolvedValue({} as any);
+        });
+
+        function written() {
+            const call = prismaMock.storageListCache.update.mock.calls.at(-1);
+            return JSON.parse(call![0].data.filesJson as string);
+        }
+
+        it('updates same-path remote size and invalidates obsolete verification', async () => {
+            const remote = { name: cached.name, path: cached.path, size: 40, lastModified: originalTime };
+            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
+            await service.reconcileStorageListCache('conf-123');
+            const result = written();
+            expect(result.files[0].size).toBe(40);
+            expect(result.files[0].checksum).toBe('expected');
+            expect(result.files[0].verification).toBeUndefined();
+            expect(Date.parse(result.scannedAt)).toBeGreaterThan(originalTime.getTime());
+        });
+
+        it('records a successful unchanged listing without discarding verification', async () => {
+            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([cached]) }));
+            await service.reconcileStorageListCache('conf-123');
+            expect(written().files[0].verification.passed).toBe(true);
+            expect(Date.parse(written().scannedAt)).toBeGreaterThan(originalTime.getTime());
+        });
+
+        it('local mutation never creates or preserves full remote listing evidence', async () => {
+            await service.updateStorageListCacheEntry('conf-123', cached.path, { locked: true });
+            expect(written().files[0].locked).toBe(true);
+            expect(written().scannedAt).toBeUndefined();
+        });
+
+        it('failed remote listing cannot publish a successful scan', async () => {
+            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockRejectedValue(new Error('offline')) }));
+            await expect(service.reconcileStorageListCache('conf-123')).rejects.toThrow('offline');
+            expect(prismaMock.storageListCache.update).not.toHaveBeenCalled();
+        });
+
+        it('full refresh persists genuine scan time, including an empty listing', async () => {
+            vi.mocked(registry.get).mockReturnValue(makeAdapter());
+            prismaMock.job.findMany.mockResolvedValue([]);
+            prismaMock.execution.findMany.mockResolvedValue([]);
+            await service.listFilesWithMetadata('conf-123', undefined, true);
+            const call = prismaMock.storageListCache.upsert.mock.calls.at(-1)!;
+            const result = JSON.parse(call[0].create.filesJson as string);
+            expect(result.files).toEqual([]);
+            expect(Date.parse(result.scannedAt)).toBeGreaterThan(originalTime.getTime());
+        });
+    });
+
     // ===== cache invalidation =====
 
     describe('invalidateStorageListCache', () => {
