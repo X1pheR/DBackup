@@ -158,6 +158,23 @@ describe("SMBAdapter", () => {
             );
         });
 
+        it("fails when smbclient returns access denied with exit code zero", async () => {
+            mockMkdir.mockResolvedValueOnce(undefined).mockResolvedValueOnce("NT_STATUS_ACCESS_DENIED making remote directory");
+            const session = await SMBAdapter.openSession!(config);
+            const onLog = vi.fn();
+            await expect(session.upload("/tmp/a.tar", "Job/denied/a.tar", undefined, onLog)).resolves.toBe(false);
+            expect(mockSendFile).not.toHaveBeenCalled();
+            expect(onLog).toHaveBeenCalledWith(expect.stringContaining("NT_STATUS_ACCESS_DENIED"), "error", "storage", expect.anything());
+            await expect(session.upload("/tmp/b.tar", "Job/denied/b.tar")).resolves.toBe(true);
+            expect(mockMkdir.mock.calls.map(([dir]) => dir)).toEqual(["backups/Job", "backups/Job/denied", "backups/Job/denied"]);
+        });
+
+        it("accepts existing-directory collision in successful output", async () => {
+            mockMkdir.mockResolvedValueOnce("NT_STATUS_OBJECT_NAME_COLLISION making remote directory");
+            await expect(SMBAdapter.upload(config, "/tmp/a.tar", "Job/sub/a.tar")).resolves.toBe(true);
+            expect(mockSendFile).toHaveBeenCalledOnce();
+        });
+
         it("rejects traversal outside pathPrefix before mkdir or upload", async () => {
             const result = await SMBAdapter.upload(
                 config,

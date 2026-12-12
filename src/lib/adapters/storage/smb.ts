@@ -71,11 +71,19 @@ function resolvePath(config: SMBConfig, relativePath: string): string {
     return prefix ? (relative ? `${prefix}/${relative}` : prefix) : relative;
 }
 
-function isDirectoryAlreadyExistsError(error: unknown): boolean {
-    const message = error instanceof Error ? error.message : String(error);
-    return message.includes("NT_STATUS_OBJECT_NAME_COLLISION")
-        || message.includes("already exists")
-        || message.includes("File exists");
+async function mkdirChecked(client: SambaClient, dir: string): Promise<void> {
+    let output: unknown;
+    try {
+        output = await client.mkdir(dir, "/");
+    } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        const statuses = message.match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
+        if (statuses.length > 0 && statuses.every(status => status === "NT_STATUS_OBJECT_NAME_COLLISION")) return;
+        throw new Error(`Failed to create SMB directory '${dir}': ${message}`);
+    }
+    const statuses = String(output ?? "").match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
+    const failure = statuses.find(status => status !== "NT_STATUS_OBJECT_NAME_COLLISION");
+    if (failure) throw new Error(`Failed to create SMB directory '${dir}': ${failure}`);
 }
 
 type SambaListEntry = { name: string; type: string; size: number; modifyTime: Date };
@@ -130,14 +138,7 @@ async function ensureDir(
     for (const segment of relativeDir.split("/").filter(Boolean)) {
         current = current ? `${current}/${segment}` : segment;
         if (dirCache.has(current)) continue;
-        try {
-            await client.mkdir(current, "/");
-        } catch (error: unknown) {
-            if (!isDirectoryAlreadyExistsError(error)) {
-                const message = error instanceof Error ? error.message : String(error);
-                throw new Error(`Failed to create SMB directory '${current}': ${message}`);
-            }
-        }
+        await mkdirChecked(client, current);
         dirCache.add(current);
     }
 }
