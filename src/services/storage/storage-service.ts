@@ -82,6 +82,8 @@ export const CACHE_SCHEMA_VERSION = 3;
 interface CachedListing {
     v: number;
     files: RichFileInfo[];
+    // Start of a successful full destination listing, not a local cache write.
+    scannedAt?: string;
 }
 
 /**
@@ -94,8 +96,8 @@ function parseCachedListing(json: string): CachedListing {
     return parsed as CachedListing;
 }
 
-function serializeCachedListing(files: RichFileInfo[]): string {
-    return JSON.stringify({ v: CACHE_SCHEMA_VERSION, files } satisfies CachedListing);
+function serializeCachedListing(files: RichFileInfo[], scannedAt?: string): string {
+    return JSON.stringify({ v: CACHE_SCHEMA_VERSION, files, scannedAt } satisfies CachedListing);
 }
 
 
@@ -417,13 +419,15 @@ export class StorageService {
             config = await resolveAdapterConfig(adapterConfig);
         } catch { return; }
 
+        const scannedAt = new Date().toISOString();
         const allRemoteFiles = (await adapter.list(config, "")).filter(f => {
             const p = f.path.replace(/\\/g, '/');
             return !p.startsWith('.dbackup/') && !p.startsWith('/.dbackup/');
         });
         const remoteBackups = allRemoteFiles.filter(f => isBackupFile(f.name));
         const remoteMetaFiles = allRemoteFiles.filter(f => f.name.endsWith(METADATA_SIDECAR_SUFFIX));
-        const remotePathSet = new Set(remoteBackups.map(f => f.path));
+        const remoteByPath = new Map(remoteBackups.map(f => [f.path, f]));
+        const remotePathSet = new Set(remoteByPath.keys());
 
         const cached = await prisma.storageListCache.findUnique({ where: { adapterConfigId } });
         if (!cached) return;
@@ -441,15 +445,21 @@ export class StorageService {
         const removedPaths = new Set([...cachedPathSet].filter(p => !remotePathSet.has(p)));
         const newFiles = remoteBackups.filter(f => !cachedPathSet.has(f.path));
 
-        if (removedPaths.size === 0 && newFiles.length === 0) {
-            await prisma.storageListCache.update({
-                where: { adapterConfigId },
-                data: { cachedAt: new Date() },
-            });
-            return;
-        }
-
-        let updatedFiles = cachedFiles.filter(f => !removedPaths.has(f.path));
+        // An unchanged path does not imply unchanged bytes. Keep expected sidecar
+        // metadata, but invalidate a cached verification pass when remote size differs.
+        let changed = 0;
+        let updatedFiles = cachedFiles.filter(f => !removedPaths.has(f.path)).map(file => {
+            const remote = remoteByPath.get(file.path)!;
+            const sizeChanged = file.size !== remote.size;
+            const mtimeChanged = new Date(file.lastModified).getTime() !== new Date(remote.lastModified).getTime();
+            if (!sizeChanged && !mtimeChanged) return file;
+            changed++;
+            return { ...file, size: remote.size, lastModified: remote.lastModified,
+                // Some adapters and the upload runner synthesize mtimes. Only an
+                // actual size difference invalidates a cached pass; preserve failed
+                // verification evidence. Same-size corruption still requires hashing.
+                verification: sizeChanged && file.verification?.passed ? undefined : file.verification };
+        });
 
         if (newFiles.length > 0) {
             const metadataMap = new Map<string, BackupMetadata>();
@@ -490,9 +500,9 @@ export class StorageService {
 
         await prisma.storageListCache.update({
             where: { adapterConfigId },
-            data: { filesJson: serializeCachedListing(updatedFiles), cachedAt: new Date() },
+            data: { filesJson: serializeCachedListing(updatedFiles, scannedAt), cachedAt: new Date() },
         });
-        log.debug("Reconciled storage cache", { adapterConfigId, removed: removedPaths.size, added: newFiles.length });
+        log.debug("Reconciled storage cache", { adapterConfigId, removed: removedPaths.size, added: newFiles.length, changed });
     }
 
     /**
@@ -542,6 +552,7 @@ export class StorageService {
             throw new Error(`Failed to decrypt configuration for ${adapterConfigId}: ${(e as Error).message}`);
         }
 
+        const scannedAt = new Date().toISOString();
         const allFiles = (await adapter.list(config, "")).filter(f => {
             const p = f.path.replace(/\\/g, '/');
             return !p.startsWith('.dbackup/') && !p.startsWith('/.dbackup/');
@@ -605,7 +616,7 @@ export class StorageService {
         const results = backups.map(file => this.enrichSingleFile(file, metadataMap, jobMap, executionMap));
 
         // Persist to cache (full list without typeFilter applied)
-        const jsonStr = serializeCachedListing(results);
+        const jsonStr = serializeCachedListing(results, scannedAt);
         prisma.storageListCache.upsert({
             where:  { adapterConfigId },
             create: { adapterConfigId, filesJson: jsonStr },
