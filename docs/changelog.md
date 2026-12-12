@@ -2,6 +2,12 @@
 
 All notable changes to DBackup are documented here.
 
+## v3.4.0-x1pher.13 - Destination Listing Evidence
+
+- Record successful remote scan start time separately from local cache writes; invalidate the scan marker on local edits. No new task or schema migration. [Upstream #251](https://github.com/Skyfay/DBackup/pull/251).
+- Update remote file size when a cached path is unchanged, and invalidate previous successful verification when the size changed. Preserve existing failed verification evidence. Upstream already handles overwrite recognition via issue #201.
+- Size and timestamp are not proof of archive content integrity.
+
 ## v3.4.0-x1pher.12 - Archive Inventory and SMB Directory Status
 
 ### Bug Fixes

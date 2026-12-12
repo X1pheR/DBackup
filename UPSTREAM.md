@@ -3,8 +3,8 @@
 - **Upstream:** https://github.com/Skyfay/DBackup
 - **Maintained downstream:** https://github.com/X1pheR/DBackup
 - **Fork baseline:** `v3.4.0`
-- **Installed production release:** `v3.4.0-x1pher.11` (verified 2026-12-12; candidate `.12` is not deployed)
-- **Candidate source baseline:** downstream `main` at `d86cbc34b2ef909cc3957ab539b2a1327e5acb92`
+- **Installed production release:** `v3.4.0-x1pher.12` (verified 2026-12-12; candidate `.13` is not deployed)
+- **Candidate source baseline:** downstream `main` at `0b1e5c761ab12292589b99f9a9f16c739f0c031c`
 - **Review date:** 2026-12-12
 
 ## Machine-readable retained patch inventory
@@ -76,7 +76,8 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
         "DB-P02",
         "DB-P05",
         "DB-P08",
-        "DB-P09"
+        "DB-P09",
+        "DB-P10"
       ],
       "exit_when": "Remove the X1pheR release workflow, package version suffix and GHCR deployment once all required fixes exist in an immutable official release and representative backup, restore and rollback acceptance plus consumer migration pass."
     },
@@ -103,6 +104,20 @@ This is a **truthful inventory, not an approved release gate**. Every still-reta
       "pr": "https://github.com/Skyfay/DBackup/pull/247",
       "pr_state": "open",
       "issue": "https://github.com/Skyfay/DBackup/issues/248"
+    },
+    {
+      "id": "DB-P10",
+      "kind": "upstream",
+      "scope": "Reliable destination listing evidence: distinguish remote scans from local cache changes, and backport the same-path changed-size recognition already incorporated in upstream dev by 9f39a25fb1bc502aacd88cd6eca69b91a1557f8b (issue #201). The remaining timestamp defect is tracked by issue #250 and PR #251.",
+      "local_commits": [
+        "d8a07307",
+        "a3f66f65",
+        "578fdc06"
+      ],
+      "checked_on": "2026-12-12",
+      "issue": "https://github.com/Skyfay/DBackup/issues/250",
+      "pr": "https://github.com/Skyfay/DBackup/pull/251",
+      "pr_state": "open"
     }
   ]
 }
@@ -132,3 +147,7 @@ A synthetic Samba 4.23.10 share was isolated on an internal Docker network with 
 **Safety boundary:** The downstream release remains blocked until `sdlc-conformance.py --downstream-repo` returns **zero** findings and the fork's canonical CI/release and actual restore acceptance pass. Do **not** promote upstream 4.x automatically; its database migration is a separate operator-approved event. Do not create new fake upstream PRs, disable the checker or switch to a destructive short retention policy merely to clear the existing assurance alert.
 
 The [DBackup Reach Task](https://reach.hypershell.eu/tasks/task-20261108T015057701546Z-df23a707e441) owns current next actions and verification receipts. This document records source provenance, not volatile runtime health.
+
+### DB-P10 — inventory evidence
+
+Upstream [#201](https://github.com/Skyfay/DBackup/issues/201) is closed with native overwrite recognition in [9f39a25f](https://github.com/Skyfay/DBackup/commit/9f39a25fb1bc502aacd88cd6eca69b91a1557f8b); do not duplicate that implementation on current dev. The v3 backport updates listed size and clears a previous positive integrity result on size change while retaining negative evidence. Adapter mtimes may be synthetic; they are not proof of content change. The remaining false freshness defect has [issue #250](https://github.com/Skyfay/DBackup/issues/250) and [PR #251](https://github.com/Skyfay/DBackup/pull/251); the native dev candidate preserves listedAt across local writes and passed both focused listing suites (19 tests). The v3 cache has an optional scannedAt marker, invalidated on local edits, to distinguish a complete remote scan from a mixed local snapshot; no schema migration, new scheduler or automatic integrity read. The exact deployed official release and equivalent behavior remain to be verified before retirement.
