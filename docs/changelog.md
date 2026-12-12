@@ -2,6 +2,23 @@
 
 All notable changes to DBackup are documented here.
 
+## v3.4.0-x1pher.12 - Archive Inventory and SMB Directory Status
+
+### Bug Fixes
+
+- **Storage inventory**: Preserve archive rows for jobs without a single source when archive-specific metadata is absent, using unknown source metadata instead of failing the listing. [Upstream #247](https://github.com/Skyfay/DBackup/pull/247).
+- **SMB**: Detect mkdir failure status even when smbclient exits successfully. Do not cache a failed directory. Preserve the existing downstream containment and incremental retention behavior. [Upstream #249](https://github.com/Skyfay/DBackup/pull/249).
+
+### Validation
+
+- Added adapter and inventory regressions. Real isolated Samba reproduced the incorrect exit status and confirmed failed-parent retry, nested creation and collision handling.
+
+### Docker
+
+- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.12`
+- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Platforms**: linux/amd64, linux/arm64
+
 ## v3.4.0-x1pher.11 - Fail-Closed Incremental Retention
 
 ### Recovery Safety

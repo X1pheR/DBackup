@@ -3,8 +3,8 @@
 - **Upstream:** https://github.com/Skyfay/DBackup
 - **Maintained downstream:** https://github.com/X1pheR/DBackup
 - **Fork baseline:** `v3.4.0`
-- **Installed production release:** `v3.4.0-x1pher.11` (do not infer that this source candidate is deployed)
-- **Candidate source baseline:** downstream `main` at `90438a74360ff202f91c6ab0a4b8877a5568a488`
+- **Installed production release:** `v3.4.0-x1pher.11` (verified 2026-12-12; candidate `.12` is not deployed)
+- **Candidate source baseline:** downstream `main` at `d86cbc34b2ef909cc3957ab539b2a1327e5acb92`
 - **Review date:** 2026-12-12
 
 ## Machine-readable retained patch inventory
