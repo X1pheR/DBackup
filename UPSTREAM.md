@@ -110,7 +110,8 @@
       "kind": "upstream",
       "scope": "Hold existing database maintenance admission through configuration restore restart, including in-flight execution claims and config backup",
       "local_commits": [
-        "23c57987bf251bf1cff8ba1e45fc50373e35f304"
+        "23c57987bf251bf1cff8ba1e45fc50373e35f304",
+        "dc2d04879a7d114323fc7e7458611916f8285343"
       ],
       "checked_on": "2026-12-17",
       "issue": "https://github.com/Skyfay/DBackup/issues/255",
