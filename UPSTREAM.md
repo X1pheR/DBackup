@@ -3,7 +3,7 @@
 - Official base: `v5.1.0`, `97d4650a088f65e0f5e4e96531d8a9d291e18ad7`.
 - Production remains `v3.4.0-x1pher.13`; candidate `v5.1.0-x1pher.1` is not deployed.
 - Operator approved major migration Dec 17. Exact official image migrated a private copy successfully (28 migrations, all job/adapter/retention/history row counts preserved). No production migration yet.
-- Five still-open upstream PRs reapplied as exact diffs on identical affected-file bases. DB-P08 is superseded by official folder-level chain safety (#208); local unshipped DB-P11 superseded by official bounded sidecar reads. Full candidate tests, artifact, existing assurance compatibility and production acceptance remain required.
+- Seven still-open upstream PRs reapplied as exact diffs on identical affected-file bases. DB-P08 is superseded by official folder-level chain safety (#208); local unshipped DB-P11 superseded by official bounded sidecar reads. Full candidate tests, artifact, existing assurance compatibility and production acceptance remain required.
 
 <!-- SDLC-UPSTREAM-REGISTER:1 -->
 ```json
@@ -62,7 +62,9 @@
         "DB-P02",
         "DB-P05",
         "DB-P09",
-        "DB-P10"
+        "DB-P10",
+        "DB-P12",
+        "DB-P13"
       ],
       "exit_when": "Remove the X1pheR release workflow, package version suffix and GHCR deployment once all required fixes exist in an immutable official release and representative backup, restore and rollback acceptance plus consumer migration pass."
     },
@@ -90,6 +92,30 @@
       "issue": "https://github.com/Skyfay/DBackup/issues/250",
       "pr": "https://github.com/Skyfay/DBackup/pull/251",
       "pr_state": "open"
+    },
+    {
+      "id": "DB-P12",
+      "kind": "upstream",
+      "scope": "Restore supported older database copies without later disposable cache tables",
+      "local_commits": [
+        "0bdaa980b5cb2357cae00081fc501b9df1d086b0"
+      ],
+      "checked_on": "2026-12-17",
+      "issue": "https://github.com/Skyfay/DBackup/issues/254",
+      "pr": "https://github.com/Skyfay/DBackup/pull/256",
+      "pr_state": "draft"
+    },
+    {
+      "id": "DB-P13",
+      "kind": "upstream",
+      "scope": "Hold existing database maintenance admission through configuration restore restart, including in-flight execution claims and config backup",
+      "local_commits": [
+        "23c57987bf251bf1cff8ba1e45fc50373e35f304"
+      ],
+      "checked_on": "2026-12-17",
+      "issue": "https://github.com/Skyfay/DBackup/issues/255",
+      "pr": "https://github.com/Skyfay/DBackup/pull/257",
+      "pr_state": "draft"
     }
   ]
 }
