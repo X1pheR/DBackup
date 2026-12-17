@@ -1,154 +1,101 @@
-import { getUsers } from "@/app/actions/auth/user";
-import { getGroups } from "@/app/actions/auth/group";
-import { getSsoProviders } from "@/app/actions/auth/oidc";
-import { getApiKeys } from "@/app/actions/auth/api-key";
-import { UserTable } from "./user-table";
-import { GroupTable } from "./group-table";
-import { AddSsoProviderDialog } from "@/components/oidc/add-sso-provider-dialog";
-import { SsoProviderList } from "@/components/oidc/sso-provider-list";
-import { CreateUserDialog } from "./create-user-dialog";
-import { CreateGroupDialog } from "./create-group-dialog";
-import { CreateApiKeyDialog } from "@/components/api-keys/create-api-key-dialog";
-import { ApiKeyTable } from "@/components/api-keys/api-key-table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { getUserPermissions, getCurrentUserWithGroup } from "@/lib/auth/access-control";
-import { PERMISSIONS } from "@/lib/auth/permissions";
+import type { Metadata } from "next";
+import { Suspense } from "react";
 import { redirect } from "next/navigation";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { AuditTable } from "@/components/audit/audit-table";
+import { API_KEYS_PAGE_ID, API_KEYS_TABLE_ID } from "@/components/dashboard/api-keys/api-keys-tables";
+import { AUDIT_PAGE_ID } from "@/components/dashboard/audit/audit-tables";
+import { GROUPS_PAGE_ID, GROUPS_TABLE_ID } from "@/components/dashboard/groups/groups-tables";
+import { SIGN_IN_PAGE_ID, SIGN_IN_TABLE_ID } from "@/components/dashboard/sign-in/sign-in-tables";
+import { UsersClient } from "@/components/dashboard/users/users-client";
+import { USERS_TABLE_ID, type UsersPageAttention } from "@/components/dashboard/users/users-tables";
+import { PickTenantPage } from "@/components/tenant/tenant-pick";
+import { getViewer, getUserPermissions } from "@/lib/auth/access-control";
+import { PERMISSIONS } from "@/lib/auth/permissions";
+import { getTablePreferences, getViewMode } from "@/services/user/preference-service";
+import { getUsersPageAttention } from "@/services/user/users-model";
+import { tenantService } from "@/services/tenant/tenant-service";
+import { HOME_TENANT_ID } from "@/lib/tenant/home";
+import { firstOf, type PageSearchParams } from "../search-params";
 
-export default async function UsersPage() {
-    const permissions = await getUserPermissions();
+/** The name of the browser tab, which the root layout ends with the name of the instance. */
+export const metadata: Metadata = { title: "Users & Groups" };
 
-    const hasReadUsers = permissions.includes(PERMISSIONS.USERS.READ);
-    const hasReadGroups = permissions.includes(PERMISSIONS.GROUPS.READ);
-    const hasReadAudit = permissions.includes(PERMISSIONS.AUDIT.READ);
-    const hasReadApiKeys = permissions.includes(PERMISSIONS.API_KEYS.READ);
+/**
+ * Users & Groups under Administration: the members of the open tenant with how they sign in, its
+ * groups, its API keys and its audit log, and with one tenant the ways to sign in. With more than
+ * one tenant the sign-in providers and every account of the instance are under Platform. Every tab
+ * loads in the browser, the page only decides which ones show.
+ */
+export default async function UsersPage({ searchParams }: { searchParams: Promise<PageSearchParams> }) {
+    const [permissions, user, params, tenantCount] = await Promise.all([getUserPermissions(), getViewer(), searchParams, tenantService.count()]);
+    // The login lives on the root page, there is no /login.
+    if (!user) redirect("/");
 
-    if (!hasReadUsers && !hasReadGroups && !hasReadAudit && !hasReadApiKeys) {
-        redirect("/dashboard");
+    const can = (permission: string) => permissions.includes(permission);
+    const canReadUsers = can(PERMISSIONS.USERS.READ);
+    const canReadGroups = can(PERMISSIONS.GROUPS.READ);
+    const canReadAudit = can(PERMISSIONS.AUDIT.READ);
+    const canReadApiKeys = can(PERMISSIONS.API_KEYS.READ);
+    // The providers are seen with the settings too, as on an install of one tenant before platform groups.
+    const canReadSignIn = can(PERMISSIONS.PLATFORM.SIGN_IN_READ) || can(PERMISSIONS.SETTINGS.READ);
+    // With more than one tenant the sign-in providers are the platform's, an old link to them lands there.
+    if (tenantCount > 1 && firstOf(params, "tab") === "sso" && canReadSignIn) redirect("/dashboard/platform/users?tab=providers");
+    // With one tenant the providers are a tab of this page, which may be all the viewer sees here.
+    const showsSignIn = canReadSignIn && tenantCount <= 1;
+    if (!canReadUsers && !canReadGroups && !canReadAudit && !canReadApiKeys && !showsSignIn) redirect("/dashboard");
+
+    // All tenants changes no tenant: the members, groups and keys belong to one, every account is under Platform.
+    // The tab and the record the address names open in the tenant picked, like the part of Settings.
+    if (user.allTenants) {
+        const kept = new URLSearchParams();
+        for (const key of ["tab", "open"]) {
+            const value = firstOf(params, key);
+            if (value) kept.set(key, value);
+        }
+        const query = kept.toString();
+        return <PickTenantPage href={query ? `/dashboard/users?${query}` : "/dashboard/users"} />;
     }
 
-    const canManageUsers = permissions.includes(PERMISSIONS.USERS.WRITE);
-    const canManageGroups = permissions.includes(PERMISSIONS.GROUPS.WRITE);
-    const canManageApiKeys = permissions.includes(PERMISSIONS.API_KEYS.WRITE);
-    const hasReadSettings = permissions.includes(PERMISSIONS.SETTINGS.READ);
-    const hasWriteSettings = permissions.includes(PERMISSIONS.SETTINGS.WRITE);
+    const [attention, layouts, groupsView, apiKeysView, auditView, signInView] = await Promise.all([
+        getUsersPageAttention(user.tenantId ?? HOME_TENANT_ID),
+        getTablePreferences(user.id, [USERS_TABLE_ID, GROUPS_TABLE_ID, API_KEYS_TABLE_ID, SIGN_IN_TABLE_ID]),
+        getViewMode(user.id, GROUPS_PAGE_ID),
+        getViewMode(user.id, API_KEYS_PAGE_ID),
+        getViewMode(user.id, AUDIT_PAGE_ID),
+        getViewMode(user.id, SIGN_IN_PAGE_ID),
+    ]);
 
-    // Fetch data only if permission is granted, otherwise provide empty array to avoid server action errors
-    // The table needs this to keep the signed-in account out of a bulk selection. The
-    // action refuses it server-side too, this only avoids offering it.
-    const currentUser = await getCurrentUserWithGroup();
-    const users = hasReadUsers ? await getUsers() : [];
-    const groups = hasReadGroups ? await getGroups() : [];
-    const ssoProviders = hasReadSettings ? await getSsoProviders() : [];
-    const apiKeys = hasReadApiKeys ? await getApiKeys() : [];
+    // The dot of a tab the viewer cannot open stays out, so the page never hints at it.
+    const visibleAttention: UsersPageAttention = {
+        users: canReadUsers ? attention.users : undefined,
+        apikeys: canReadApiKeys ? attention.apikeys : undefined,
+    };
 
     return (
-        <div className="space-y-6">
-            <div className="flex items-center justify-between">
-                <div>
-                    <h2 className="text-3xl font-bold tracking-tight">Access Management</h2>
-                    <p className="text-muted-foreground">
-                        Manage users, groups and their permissions.
-                    </p>
-                </div>
-            </div>
-
-            <Tabs defaultValue={hasReadUsers ? "users" : hasReadGroups ? "groups" : hasReadApiKeys ? "apikeys" : "audit"} className="space-y-4">
-                <TabsList>
-                    {hasReadUsers && <TabsTrigger value="users">Users</TabsTrigger>}
-                    {hasReadGroups && <TabsTrigger value="groups">Groups</TabsTrigger>}
-                    {hasReadApiKeys && <TabsTrigger value="apikeys">API Keys</TabsTrigger>}
-                    {hasReadAudit && <TabsTrigger value="audit">Audit Log</TabsTrigger>}
-                    {hasReadSettings && <TabsTrigger value="sso">SSO / OIDC</TabsTrigger>}
-                </TabsList>
-                {hasReadUsers && (
-                    <TabsContent value="users" className="space-y-4">
-                        <Card>
-                            <CardHeader>
-                                <div className="flex justify-between items-center">
-                                    <div>
-                                        <CardTitle>Users</CardTitle>
-                                        <CardDescription>Manage system users and their assignments.</CardDescription>
-                                    </div>
-                                    {canManageUsers && <CreateUserDialog />}
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <UserTable data={users} groups={groups} canManage={canManageUsers} currentUserId={currentUser?.id ?? null} />
-                            </CardContent>
-                        </Card>
-                    </TabsContent>
-                )}
-                {hasReadGroups && (
-                    <TabsContent value="groups" className="space-y-4">
-                        <Card>
-                            <CardHeader>
-                                <div className="flex justify-between items-center">
-                                    <div>
-                                        <CardTitle>Groups</CardTitle>
-                                        <CardDescription>Manage permission groups.</CardDescription>
-                                    </div>
-                                    {canManageGroups && <CreateGroupDialog />}
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <GroupTable data={groups} canManage={canManageGroups} />
-                            </CardContent>
-                        </Card>
-                    </TabsContent>
-                )}
-                {hasReadApiKeys && (
-                    <TabsContent value="apikeys" className="space-y-4">
-                        <Card>
-                            <CardHeader>
-                                <div className="flex justify-between items-center">
-                                    <div>
-                                        <CardTitle>API Keys</CardTitle>
-                                        <CardDescription>Create and manage API keys for external integrations and automation.</CardDescription>
-                                    </div>
-                                    {canManageApiKeys && <CreateApiKeyDialog />}
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <ApiKeyTable data={apiKeys} canManage={canManageApiKeys} />
-                            </CardContent>
-                        </Card>
-                    </TabsContent>
-                )}
-                {hasReadAudit && (
-                    <TabsContent value="audit" className="space-y-4">
-                        <Card>
-                            <CardHeader>
-                                <CardTitle>Audit Logs</CardTitle>
-                                <CardDescription>View system activity and user actions.</CardDescription>
-                            </CardHeader>
-                            <CardContent>
-                                <AuditTable />
-                            </CardContent>
-                        </Card>
-                    </TabsContent>
-                )}
-                {hasReadSettings && (
-                    <TabsContent value="sso" className="space-y-4">
-                        <Card>
-                             <CardHeader>
-                                <div className="flex justify-between items-center">
-                                    <div>
-                                        <CardTitle>Single Sign-On</CardTitle>
-                                        <CardDescription>Manage OpenID Connect providers.</CardDescription>
-                                    </div>
-                                    {hasWriteSettings && <AddSsoProviderDialog />}
-                                </div>
-                            </CardHeader>
-                            <CardContent>
-                                <SsoProviderList providers={ssoProviders} />
-                            </CardContent>
-                        </Card>
-                    </TabsContent>
-                )}
-            </Tabs>
+        <div className="space-y-4 md:space-y-6">
+            {/* The header bar already names the page in its breadcrumb. */}
+            <h1 className="sr-only">Users & Groups</h1>
+            <Suspense fallback={null}>
+                <UsersClient
+                    canReadUsers={canReadUsers}
+                    canManageUsers={can(PERMISSIONS.USERS.WRITE)}
+                    canReadGroups={canReadGroups}
+                    canManageGroups={can(PERMISSIONS.GROUPS.WRITE)}
+                    canReadApiKeys={canReadApiKeys}
+                    canManageApiKeys={can(PERMISSIONS.API_KEYS.WRITE)}
+                    canOpenRuns={can(PERMISSIONS.HISTORY.READ)}
+                    canReadAudit={canReadAudit}
+                    // With more than one tenant the providers are the platform's, under Platform, Users & Groups.
+                    canReadSignIn={showsSignIn}
+                    canManageSignIn={can(PERMISSIONS.PLATFORM.SIGN_IN_WRITE)}
+                    viewerPlatformAdmin={user.isPlatformAdmin}
+                    attention={visibleAttention}
+                    layouts={layouts}
+                    groupsView={groupsView ?? "table"}
+                    apiKeysView={apiKeysView ?? "table"}
+                    auditView={auditView ?? "table"}
+                    signInView={signInView ?? "table"}
+                />
+            </Suspense>
         </div>
     );
 }

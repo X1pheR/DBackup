@@ -1,12 +1,25 @@
 import prisma from "@/lib/prisma";
 import { runBulk, type BulkResult } from "@/lib/core/bulk";
 import { logger } from "@/lib/logging/logger";
-import { NotFoundError, ServiceError } from "@/lib/logging/errors";
+import { NotFoundError, ServiceError, ValidationError } from "@/lib/logging/errors";
+import { namingPatternProblem } from "@/lib/templates/naming-pattern";
 
 const log = logger.child({ service: "NamingTemplateService" });
 
+/**
+ * Refuses a pattern that names more than one file, like `../other`, which the run would write
+ * outside of its own folder, see `naming-pattern.ts`.
+ *
+ * @throws ValidationError saying the rule.
+ */
+function assertPattern(pattern: string): void {
+  const problem = namingPatternProblem(pattern);
+  if (problem) throw new ValidationError(problem, { field: "pattern" });
+}
+
+/** Every naming template with how many jobs name their backups by it. */
 export async function getNamingTemplates() {
-  return prisma.namingTemplate.findMany({ orderBy: { name: "asc" } });
+  return prisma.namingTemplate.findMany({ include: { _count: { select: { jobs: true } } }, orderBy: { name: "asc" } });
 }
 
 export async function getNamingTemplate(id: string) {
@@ -25,7 +38,8 @@ export async function createNamingTemplate(input: {
   pattern: string;
   isDefault?: boolean;
 }) {
-  const existing = await prisma.namingTemplate.findUnique({
+  assertPattern(input.pattern);
+  const existing = await prisma.namingTemplate.findFirst({
     where: { name: input.name },
   });
   if (existing) {
@@ -62,14 +76,19 @@ export async function updateNamingTemplate(
     isDefault?: boolean;
   }
 ) {
+  if (input.pattern !== undefined) assertPattern(input.pattern);
   const template = await prisma.namingTemplate.findUnique({ where: { id } });
   if (!template) throw new NotFoundError("NamingTemplate", id);
   if (template.isSystem && (input.name !== undefined || input.pattern !== undefined || input.description !== undefined)) {
     throw new ServiceError("NamingTemplateService", "updateNamingTemplate", "System templates cannot be modified.");
   }
+  // There is always a default, which every job without a template of its own is named by.
+  if (input.isDefault === false && template.isDefault) {
+    throw new ServiceError("NamingTemplateService", "updateNamingTemplate", `"${template.name}" is the default template. Make another template the default instead.`);
+  }
 
   if (input.name && input.name !== template.name) {
-    const existing = await prisma.namingTemplate.findUnique({
+    const existing = await prisma.namingTemplate.findFirst({
       where: { name: input.name },
     });
     if (existing) {
@@ -98,7 +117,8 @@ export async function updateNamingTemplate(
   return updated;
 }
 
-export async function deleteNamingTemplate(id: string) {
+/** Deletes a template nothing depends on. Returns the name it had, for the audit log. */
+export async function deleteNamingTemplate(id: string): Promise<{ name: string }> {
   const template = await prisma.namingTemplate.findUnique({
     where: { id },
     include: { jobs: { select: { id: true } } },
@@ -116,6 +136,7 @@ export async function deleteNamingTemplate(id: string) {
 
   await prisma.namingTemplate.delete({ where: { id } });
   log.info("Naming template deleted", { id });
+  return { name: template.name };
 }
 
 /**

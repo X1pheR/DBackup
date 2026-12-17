@@ -10,7 +10,7 @@ A backup that silently corrupts mid-upload is worse than no backup at all - you 
 
 ### Checksum Generation (at upload time)
 
-Every backup file gets a SHA-256 checksum computed from the final processed file - after compression and encryption if enabled. For adapters that natively support MD5 (Google Drive), an MD5 checksum is computed in the same pass at no extra cost.
+After every backup DBackup computes a SHA-256 and an MD5 checksum of the final `.tar` in one pass, the file exactly as it is uploaded. Google Drive is checked against the MD5, every other destination against the SHA-256.
 
 Both values are stored in the `.meta.json` sidecar file alongside the backup:
 
@@ -42,47 +42,48 @@ When a verification is triggered, DBackup uses the best available method for eac
 | Dropbox | Download + compute SHA-256 | No |
 | Rsync | Download + compute SHA-256 | No |
 
-For adapters without native checksum APIs, DBackup downloads the full file, recomputes the hash, and compares it against the stored value.
+For adapters without native checksum APIs, DBackup downloads the full file, recomputes the hash, and compares it against the stored value. At most two such downloads run at once on the server, the others wait their turn, and a check whose size DBackup knows, like one of the integrity check or right after the upload, is refused when the temporary folder has not the space free.
 
-The result is written back into the `.meta.json` sidecar so it persists across sessions and appears immediately in the Storage Explorer without re-verifying.
+The result is written back into the `.meta.json` sidecar so it persists across sessions and appears immediately on the Backups page without re-verifying.
 
 ## Triggering a Verification
 
 ### Manual Verification (on-demand)
 
-In the **Storage Explorer**, each backup row has a shield icon in the Actions column:
+In the **Backups** page, open the menu at the end of a backup's row and pick **Verify integrity**, or click **Verify** in the panel a click on the row opens. The dialog lists every copy of the backup, one per destination, with:
 
-- **Gray shield**: Never verified
-- **Green shield**: Last check passed
-- **Red shield**: Last check failed
+- where the copy lies, and whether that destination answers right now
+- how it is checked: by the checksum the destination keeps, without a download, or by downloading and hashing it, with the size that moves
+- its last check, with when and what ran it: after the upload, by the weekly check or by hand
+- **Passed**, **Does not match**, **Not checked**, or **Missing** for a copy whose upload failed
 
-Click the icon to trigger a verification. A loading toast appears while the check runs, then the result is shown and the badge in the table updates automatically.
+**Verify** on a row checks that copy, **Verify all** checks every copy there is. The copies with a checksum of their own go first, since they take seconds, the downloads after them. The dialog shows each copy while it is checked, with the bytes of a download, and closing it does not stop the check. It runs as one entry in **History**, and **Open in History** leads there.
+
+A copy that does not match shows at the top of the dialog. A restore or a download reads from a copy that passed, and the broken one can be verified again or deleted, so the next run of the job writes it anew. **Stored checksums** unfolds the SHA-256 and MD5 the upload recorded, each with Copy.
 
 ::: tip Re-verify anytime
-You can re-verify a backup at any time - clicking the green shield on an already-verified backup runs a fresh check.
+You can verify a backup again at any time, one copy or all of them.
 :::
-
-The **Integrity** column shows the same status at a glance without opening the actions menu.
 
 ### Post-Upload Verification (automatic)
 
-DBackup can verify each backup immediately after it finishes uploading. This is controlled by the `backup.postUploadVerify` system setting.
+Right after the upload, DBackup checks every copy on a **Local Filesystem** destination. The check is a direct file read with near-zero overhead.
 
-**Local filesystem destinations always verify**, regardless of this setting - the check is a direct file read with near-zero overhead.
-
-For remote destinations (S3, Google Drive, SFTP, etc.), post-upload verification is **opt-in** and off by default. Enable it in **Settings - System** if you want automatic verification for all destinations.
+Copies on remote destinations are not checked after the upload. The runner only checks them while the system setting `backup.postUploadVerify` is `true`, and no page in DBackup sets it. Verify them by hand or with the scheduled integrity check below.
 
 ::: warning Bandwidth for download-based adapters
-For SFTP, FTP, SMB, WebDAV, Dropbox, and Rsync, automatic post-upload verification downloads the full backup file a second time to recompute the hash. For large backups on slow or metered connections this adds significant time and transfer costs. For S3, Google Drive, OneDrive, and local storage, verification has near-zero overhead and is safe to enable freely.
+For SFTP, FTP, SMB, WebDAV, Dropbox, and Rsync, every check downloads the full backup file again to recompute the hash. For large backups on slow or metered connections this adds significant time and transfer costs. For S3, Google Drive, OneDrive, and local storage, a check has near-zero overhead.
 :::
 
 ### Scheduled Integrity Check
 
-DBackup includes a **Scheduled Integrity Check** job that periodically verifies all backups across all storage destinations. It runs through each destination, reads the `.meta.json` sidecar for each backup file, and runs the same native-first verification logic as the manual check.
+The **Integrity check** system task periodically verifies all backups across all storage destinations. It runs through each destination, reads the `.meta.json` sidecar for each backup file, and runs the same native-first verification logic as the manual check.
 
-Results are written back to the sidecars as they complete, so the Storage Explorer badges stay up to date without any manual action.
+Results are written back to the sidecars as they complete, so the Backups page badges stay up to date without any manual action.
 
-The scheduler can be configured under **Settings - Scheduler** (cron expression). A weekly or monthly check on your full archive is a reasonable default for most setups.
+A destination whose **Integrity checks** are off in the **Behavior** part of its form is left out, and an [air-gapped destination](/user-guide/destinations/#air-gapped-destinations) is checked whenever it is connected. Several destinations are switched at once: tick them on the **Destinations** tab of **Connections** and pick **Turn off integrity checks** or **Turn on integrity checks** under **More**.
+
+It is off by default and its default schedule is every Sunday at 4 AM. Its switch and schedule are under **Settings > System tasks**. With [tenants](/user-guide/admin/tenants), every tenant with something to check gets a run of its own in its History, with its own copies, the home tenant first.
 
 ::: info What counts as "scheduled"
 The `trigger` field in `.meta.json` records how each check was triggered: `manual`, `post-upload`, or `scheduled`. This lets you distinguish between a fresh post-upload check and an older scheduled check in the metadata.
@@ -115,6 +116,6 @@ If you see a failed check on a backup you intend to use for a restore, treat it 
 
 ## Next Steps
 
-- [Storage Explorer](/user-guide/features/storage-explorer) - Browse and manage backup files
+- [Backups](/user-guide/features/backups) - Browse and manage backup files
 - [Restore](/user-guide/features/restore) - Restore a backup to a database
 - [Encryption](/user-guide/security/encryption) - Encrypt backup files at rest

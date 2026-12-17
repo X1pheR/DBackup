@@ -6,9 +6,9 @@ This document lists the database engines and versions supported by DBackup.
 
 | Database | Supported Versions | Client Tool | Notes |
 | :--- | :--- | :--- | :--- |
-| **PostgreSQL** | 12, 13, 14, 15, 16, 17, 18 | `pg_dump` | Backward compatible |
-| **MySQL** | 5.7, 8.0, 9.1 | `mysqldump` | Via mariadb-client |
-| **MariaDB** | 10.x, 11.x | `mysqldump` | Native support |
+| **PostgreSQL** | 12, 13, 14, 15, 16, 17, 18, 19 | `pg_dump` | Backward compatible |
+| **MySQL** | 5.7, 8.0, 9.1 | `mariadb-dump` | Via mariadb-client |
+| **MariaDB** | 10.x, 11.x | `mariadb-dump` | Native support |
 | **MongoDB** | 4.x, 5.x, 6.x, 7.x, 8.x | `mongodump` | Standard operations |
 | **SQLite** | 3.x | `sqlite3` | File-based |
 | **Microsoft SQL Server** | 2017, 2019, 2022 | `mssql` npm | T-SQL commands |
@@ -17,14 +17,19 @@ This document lists the database engines and versions supported by DBackup.
 
 ## Docker Container Tools
 
-DBackup's Docker image (Alpine Linux) includes:
+DBackup's Docker image is built on `node:24-slim` (Debian 12 bookworm) and includes:
 
-| Tool | Version | Supported Databases |
+| Package | Version | Supported Databases |
 | :--- | :--- | :--- |
-| `mysql-client` | MariaDB 11.4+ | MySQL 5.7+, MariaDB 10+ |
-| `postgresql18-client` | 18.1+ | PostgreSQL 12-18 |
-| `mongodb-tools` | 100.13+ | MongoDB 4-8 |
-| `sqlite` | 3.x | SQLite 3.x |
+| `mariadb-client` | Debian 12 package, MariaDB 10.11 | MySQL 5.7+, MariaDB 10+ |
+| `postgresql-client-19` | 19.x from the PGDG repository | PostgreSQL 12-19 |
+| `mongodb-database-tools` | 100.16.1 | MongoDB 4-8 |
+| `sqlite3` | Debian 12 package | SQLite 3.x |
+| `redis-tools` | Debian 12 package | Redis, Valkey |
+| Firebird `gbak` and `isql` | 5.0.3 | Firebird 3-5 |
+| `sqlpackage` | 170.5.96, on the .NET 10 runtime | Azure SQL Database |
+
+The image has no MySQL client of its own. DBackup calls `mariadb-dump`, `mariadb` and `mariadb-admin` first, so MySQL servers are backed up with the MariaDB tools too.
 
 ## PostgreSQL
 
@@ -35,12 +40,13 @@ DBackup's Docker image (Alpine Linux) includes:
 - PostgreSQL 14 (EOL: 2026-11)
 - PostgreSQL 15 (EOL: 2027-11)
 - PostgreSQL 16 (EOL: 2028-11)
-- PostgreSQL 17 (Current)
-- PostgreSQL 18 (Beta)
+- PostgreSQL 17 (EOL: 2029-11)
+- PostgreSQL 18 (EOL: 2030-11)
+- PostgreSQL 19 (Current)
 
 ### Client Compatibility
 
-`pg_dump` from PostgreSQL 18 is backward compatible with older servers. This allows backing up PostgreSQL 12 servers with the latest client tools.
+`pg_dump` from PostgreSQL 19 is backward compatible with older servers. This allows backing up PostgreSQL 12 servers with the latest client tools.
 
 ### Dump Options
 
@@ -73,16 +79,22 @@ DBackup uses `mariadb-client` which is compatible with MySQL servers. This works
 ### Dump Options
 
 ```bash
-mysqldump \
+mariadb-dump \
+  --defaults-file=/tmp/dbackup_<uuid>.cnf \
   -h hostname \
   -P 3306 \
   -u username \
-  --password=*** \
+  --protocol=tcp \
+  --net-buffer-length=16384 \
   --single-transaction \
   --routines \
-  --triggers \
-  database_name
+  --events \
+  [extra options] \
+  --databases database_name \
+  --default-character-set=utf8mb4
 ```
+
+The three content flags follow the switches of the source, and the tools include triggers on their own. `--default-character-set=utf8mb4` is added for MySQL 8 and later, and `--set-gtid-purged=OFF` when the tool is MySQL's own mysqldump, as over SSH on a MySQL host.
 
 ## MariaDB
 
@@ -115,10 +127,12 @@ mongodump \
   --host hostname \
   --port 27017 \
   --username user \
-  --password *** \
   --authenticationDatabase admin \
+  --config=/tmp/<file>.yaml \
   --archive=backup.archive
 ```
+
+The file of `--config` holds `password:`, readable by its owner alone, and needs the Database Tools 100.3.0 or newer.
 
 ### Features
 
@@ -294,6 +308,7 @@ if (backupVersion > targetVersion) {
 | MySQL 8.0 | MySQL 5.7 | ⚠️ May fail |
 | PostgreSQL 15 | PostgreSQL 16 | ✅ Works |
 | PostgreSQL 16 | PostgreSQL 14 | ⚠️ May fail |
+| PostgreSQL 19 | PostgreSQL 12 | ✅ Works, pg_restore ignores one `transaction_timeout` error |
 
 ## Adding Support for New Versions
 
@@ -307,17 +322,10 @@ When a new database version is released:
 
 2. **Update Docker image** (if needed):
    ```dockerfile
-   RUN apk add --no-cache postgresql18-client
+   RUN apt-get install -y --no-install-recommends postgresql-client-19
    ```
 
-3. **Add integration tests**:
-   ```yaml
-   # docker-compose.test.yml
-   mysql-9:
-     image: mysql:9.0
-     ports:
-       - "3307:3306"
-   ```
+3. **Add the version to the dev lab**, see [Adding an Engine or Version](/developer-guide/reference/dev-lab#adding-an-engine-or-version)
 
 4. **Update documentation**
 

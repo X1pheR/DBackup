@@ -46,7 +46,7 @@ features:
     details: Cron-based job scheduling with reusable Retention Policy Templates (GFS), Naming Templates with date/time tokens, and Schedule Presets for consistent job configuration.
   - icon: 🔔
     title: Notifications
-    details: 9 notification adapters including Discord, Slack, Teams, Telegram, Gotify, ntfy, Webhook, SMS, and Email (SMTP).
+    details: 10 notification adapters including Discord, Slack, Teams, Telegram, Gotify, ntfy, Pushover, Webhook, SMS, and Email (SMTP).
   - icon: 🔄
     title: Restore
     details: Restore a whole backup, a single database, a folder, or a single file - fetching just that file's bytes instead of the whole archive. Supports database remapping and standalone offline recovery.
@@ -58,12 +58,12 @@ features:
     details: Trigger backups via REST API with fine-grained API keys. Includes ready-made cURL, Bash, and Ansible examples.
   - icon: 📊
     title: Dashboard & Analytics
-    details: Interactive charts, real-time progress tracking, 12-month Backup Calendar heatmap, storage usage history, and auto-refreshing activity feeds.
+    details: A health banner that names the failing job, trend cards, live lists of runs and jobs, storage per destination, and a Backup Calendar that grows with the screen. Works on a phone too.
   - icon: 🗂️
     title: Database Explorer
     details: Browse databases, tables, and live data directly from DBackup. Server-side pagination, full-text search, schema inspection, deep-link URLs, and database version history tracking - for all 8 database engines.
   - icon: 🔍
-    title: Storage Explorer
+    title: Backups page
     details: Browse backup files across all destinations, inspect metadata, download files, or generate direct download links.
   - icon: 🚨
     title: Storage Monitoring & Alerts
@@ -87,9 +87,12 @@ Get DBackup running in minutes with Docker:
 ::: code-group
 
 ```bash [Docker Run]
+# Once: write both secrets to .env and keep the file
+echo "ENCRYPTION_KEY=$(openssl rand -hex 32)" > .env
+echo "BETTER_AUTH_SECRET=$(openssl rand -base64 32)" >> .env
+
 docker run -d --name dbackup -p 3000:3000 \
-  -e ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-  -e BETTER_AUTH_SECRET="$(openssl rand -base64 32)" \
+  --env-file .env \
   -e BETTER_AUTH_URL="https://localhost:3000" \
   -v "$(pwd)/data:/data" \
   -v "$(pwd)/backups:/backups" \
@@ -108,6 +111,7 @@ services:
       - ENCRYPTION_KEY=  # openssl rand -hex 32
       - BETTER_AUTH_URL=https://localhost:3000
       - BETTER_AUTH_SECRET=  # openssl rand -base64 32
+      - TRUSTED_PROXIES=none # No reverse proxy in front. Behind one, set its address here
     volumes:
       - ./data:/data              # All persistent data (db, storage, certs)
       - ./backups:/backups        # Optional: used for local backups
@@ -185,6 +189,7 @@ Every storage adapter can also be a **directory source**, and one backend exists
 | **Microsoft Teams** | Adaptive Card notifications via Power Automate webhooks |
 | **Gotify** | Self-hosted push notifications with priority levels |
 | **ntfy** | Topic-based push notifications (self-hosted or ntfy.sh) |
+| **Pushover** | Hosted push notifications with emergency alerts |
 | **Generic Webhook** | JSON payloads to any HTTP endpoint (PagerDuty, etc.) |
 | **Telegram** | Bot API push notifications to chats, groups, and channels |
 | **SMS (Twilio)** | SMS text message alerts via Twilio API |
@@ -236,20 +241,12 @@ The plugin-based adapter architecture makes it easy to add new databases, storag
 - 🔗 **API Reference**: Interactive API docs at [api.dbackup.app](https://api.dbackup.app) or in-app at `/docs/api`
 - 🐛 **Issues**: Report bugs or request features on [GitHub Issues](https://github.com/Skyfay/DBackup/issues)
 - 📧 **Support**: General questions and support via [support@dbackup.app](mailto:support@dbackup.app)
-- 🔒 **Security**: Report vulnerabilities responsibly via [security@dbackup.app](mailto:security@dbackup.app) (please do **not** open public issues for security reports)
+- 🔒 **Security**: Report vulnerabilities privately as described in the [security policy](https://github.com/Skyfay/DBackup/blob/main/SECURITY.md) (please do **not** open public issues for security reports)
 
-## 🤖 AI Development Transparency
+## Development, Testing & Security
 
-### Architecture & Concept
+The architecture, the technology stack and the feature specifications of DBackup are designed and directed by a human system engineer. The code is written by AI coding agents that follow those specifications and the guidelines of the project.
 
-The system architecture, infrastructure design, strict technology stack selection, and feature specifications for DBackup were entirely conceptualized and directed by a human System Engineer to solve real-world infrastructure challenges.
+Every feature is tested by hand, backed by unit tests, checked against real databases and storage servers in a test lab, and audited for security by AI agents. End-to-end tests run the Docker image in that lab on every pull request that touches the app. They back up every database engine there, also over SSH, restore it and compare the content. They also send a backup to every storage server of the lab and restore it from there, and a test message to every notification receiver.
 
-### Implementation
-
-The application code was generated by AI coding agents following detailed architectural specifications and coding guidelines. All features were manually tested for correctness, stability, and real-world reliability. Automated unit tests (Vitest) and static security audits complement the manual QA process.
-
-### Open for Review
-
-DBackup is thoroughly tested and used in production, but a formal manual security audit by an external developer has not yet been completed. If you are a software developer or cybersecurity professional, your expertise is highly welcome! We invite the open-source community to review the code, submit PRs, and help us elevate DBackup to a fully verified, enterprise-ready standard.
-
-> **Security Disclosure**: If you discover a security vulnerability, please **do not** open a public GitHub issue. Instead, report it responsibly via email to **[security@dbackup.app](mailto:security@dbackup.app)**.
+A formal security audit by an external firm has not been done yet. Independent security researchers have reviewed parts of the code and reported vulnerabilities privately. Every report was fixed in a release and published as an advisory that credits the reporter, see [Security Advisories](https://github.com/Skyfay/DBackup/security/advisories). The encryption and the backup format are [publicly documented](/developer-guide/reference/archive-format) to make a full review easy. If you review code or work in security, your findings are very welcome, see the [security policy](https://github.com/Skyfay/DBackup/blob/main/SECURITY.md) for how to report them.

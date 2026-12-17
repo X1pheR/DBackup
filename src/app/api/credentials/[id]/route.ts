@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unauthorized } from "@/lib/server/unauthorized";
 import { headers } from "next/headers";
 import { z } from "zod";
-import { getAuthContext, checkPermissionWithContext } from "@/lib/auth/access-control";
-import { PERMISSIONS } from "@/lib/auth/permissions";
+import { getAuthContext, checkPermissionWithContext, hasPermissionWithContext } from "@/lib/auth/access-control";
+import { PERMISSIONS, TRASH_ADMIN_PERMISSION } from "@/lib/auth/permissions";
+import { PERMANENT_DELETE_REFUSED, permanentlyFrom } from "@/lib/core/delete-mode";
 import * as credentialService from "@/services/auth/credential-service";
+import { credentialChanges, credentialName, credentialSnapshot } from "@/services/auth/credential-audit";
 import { auditService } from "@/services/audit-service";
 import { AUDIT_ACTIONS, AUDIT_RESOURCES } from "@/lib/core/audit-types";
 import { ConflictError, NotFoundError, ValidationError, wrapError } from "@/lib/logging/errors";
 import { logger } from "@/lib/logging/logger";
+import { permissionRefusal } from "@/lib/server/permission-refusal";
+import { configBackupTargetResponse } from "@/lib/server/config-backup-target-guard";
 
 const log = logger.child({ route: "credentials/[id]" });
 
@@ -17,7 +22,9 @@ const UpdateCredentialSchema = z.object({
     data: z.unknown().optional(),
 });
 
-function errorResponse(error: unknown): NextResponse {
+function errorResponse(error: unknown): Response {
+    const refused = permissionRefusal(error);
+    if (refused) return refused;
     if (error instanceof ValidationError) {
         return NextResponse.json(
             { error: error.message, details: error.details },
@@ -40,7 +47,7 @@ export async function GET(
 ) {
     const { id } = await props.params;
     const ctx = await getAuthContext(await headers());
-    if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!ctx) return unauthorized();
 
     try {
         checkPermissionWithContext(ctx, PERMISSIONS.CREDENTIALS.READ);
@@ -57,10 +64,13 @@ export async function PUT(
 ) {
     const { id } = await props.params;
     const ctx = await getAuthContext(await headers());
-    if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!ctx) return unauthorized();
 
     try {
         checkPermissionWithContext(ctx, PERMISSIONS.CREDENTIALS.WRITE);
+        // The login of the destination of the configuration backup changes only with a platform admin.
+        const locked = await configBackupTargetResponse(ctx, { credentialIds: [id] });
+        if (locked) return locked;
 
         const body = await req.json();
         const parsed = UpdateCredentialSchema.safeParse(body);
@@ -71,13 +81,19 @@ export async function PUT(
             );
         }
 
+        const before = await credentialSnapshot(id);
         const profile = await credentialService.updateCredentialProfile(id, parsed.data);
 
-        await auditService.log(
-            ctx.userId,
+        // Secrets are compared, never written: a changed one is only marked as changed.
+        await auditService.logFor(
+            ctx,
             AUDIT_ACTIONS.UPDATE,
             AUDIT_RESOURCES.CREDENTIAL,
-            { fields: Object.keys(parsed.data) },
+            {
+                name: profile.name,
+                ...(before && before.name !== profile.name ? { renamedFrom: before.name } : {}),
+                changes: credentialChanges(before, await credentialSnapshot(id)),
+            },
             id
         );
 
@@ -88,23 +104,32 @@ export async function PUT(
 }
 
 export async function DELETE(
-    _req: NextRequest,
+    req: NextRequest,
     props: { params: Promise<{ id: string }> }
 ) {
     const { id } = await props.params;
     const ctx = await getAuthContext(await headers());
-    if (!ctx) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!ctx) return unauthorized();
 
     try {
         checkPermissionWithContext(ctx, PERMISSIONS.CREDENTIALS.DELETE);
+        const locked = await configBackupTargetResponse(ctx, { credentialIds: [id] });
+        if (locked) return locked;
 
-        await credentialService.deleteCredentialProfile(id);
+        // Into Recently deleted, unless `?permanently=true`, which needs the right to change the settings too.
+        const permanently = permanentlyFrom(req.nextUrl.searchParams);
+        if (permanently && !hasPermissionWithContext(ctx, TRASH_ADMIN_PERMISSION)) {
+            return NextResponse.json({ success: false, error: PERMANENT_DELETE_REFUSED }, { status: 403 });
+        }
+        // Read first, the profile is gone afterwards.
+        const name = await credentialName(id);
+        await credentialService.deleteCredentialProfile(id, { permanently, by: ctx.userId });
 
-        await auditService.log(
-            ctx.userId,
+        await auditService.logFor(
+            ctx,
             AUDIT_ACTIONS.DELETE,
             AUDIT_RESOURCES.CREDENTIAL,
-            {},
+            { name, ...(permanently ? { permanently: true } : {}) },
             id
         );
 

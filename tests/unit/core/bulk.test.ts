@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { runBulk, summarizeBulkResult, emptyBulkResult, type BulkLabels } from '@/lib/core/bulk';
+import { runBulk, summarizeBulkResult, emptyBulkResult, countNoun, describeBulkFailures, BULK_ROW_FAILED, type BulkLabels } from '@/lib/core/bulk';
+import { ValidationError } from '@/lib/logging/errors';
+
+vi.mock('@/lib/logging/logger', () => ({
+    logger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
+}));
 
 const jobLabels: BulkLabels = { verb: 'delete', verbPast: 'deleted', noun: 'job' };
 
@@ -17,7 +22,7 @@ describe('runBulk', () => {
 
         const result = await runBulk(['a', 'b', 'c'], async (id) => {
             seen.push(id);
-            if (id === 'b') throw new Error('b is in use');
+            if (id === 'b') throw new ValidationError('b is in use');
         });
 
         expect(seen).toEqual(['a', 'b', 'c']);
@@ -27,10 +32,18 @@ describe('runBulk', () => {
 
     it('records the failure reason so the user can act on it', async () => {
         const result = await runBulk(['x'], async () => {
-            throw new Error('Cannot delete the last SuperAdmin user.');
+            throw new ValidationError('Cannot delete the last SuperAdmin user.');
         });
 
         expect(result.failed[0].error).toBe('Cannot delete the last SuperAdmin user.');
+    });
+
+    it('answers a fixed sentence for an error not written for the user, whose words may name a host or a path', async () => {
+        const result = await runBulk(['x'], async () => {
+            throw new Error('connect ECONNREFUSED 10.0.0.5:5432 at /var/lib/dbackup/secrets');
+        });
+
+        expect(result.failed[0].error).toBe(BULK_ROW_FAILED);
     });
 
     it('attaches a display name to failures when one is available', async () => {
@@ -105,5 +118,31 @@ describe('summarizeBulkResult', () => {
 
     it('handles an empty result', () => {
         expect(summarizeBulkResult(emptyBulkResult(), jobLabels)).toBe('No jobs deleted');
+    });
+});
+
+describe('countNoun', () => {
+    it('names one entry in the singular and several in the plural', () => {
+        expect(countNoun(1, jobLabels)).toBe('1 job');
+        expect(countNoun(7, jobLabels)).toBe('7 jobs');
+        expect(countNoun(2, { ...jobLabels, noun: 'retention policy', nounPlural: 'retention policies' })).toBe('2 retention policies');
+    });
+});
+
+describe('describeBulkFailures', () => {
+    const failure = (id: string) => ({ id, error: 'in use' });
+
+    it('names what failed and how the rest went', () => {
+        expect(describeBulkFailures({ succeeded: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], failed: [failure('h')] }, jobLabels)).toEqual({
+            title: '1 job was not deleted',
+            note: '7 of 8 deleted',
+        });
+    });
+
+    it('says so when nothing went through', () => {
+        expect(describeBulkFailures({ succeeded: [], failed: [failure('a'), failure('b')] }, jobLabels)).toEqual({
+            title: '2 jobs were not deleted',
+            note: 'Nothing was deleted',
+        });
     });
 });

@@ -17,6 +17,20 @@ fi
 echo -e "${GREEN}Updating Homebrew...${NC}"
 brew update
 
+# Node comes from fnm in the version of .node-version, the one CI and the Docker image use.
+# A plain `brew install node` would follow the newest release instead.
+NODE_VERSION="$(tr -d '[:space:]' < "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.node-version")"
+echo -e "${GREEN}Installing fnm and Node ${NODE_VERSION}...${NC}"
+brew install fnm
+eval "$(fnm env --shell bash)"
+fnm install "$NODE_VERSION"
+fnm use "$NODE_VERSION"
+# The first Node of a fresh fnm becomes the default for terminals outside the project.
+fnm list | grep -q "default" || fnm default "$NODE_VERSION"
+
+echo -e "${GREEN}Installing pnpm 10...${NC}"
+npm install -g pnpm@10
+
 echo -e "${GREEN}Installing MySQL Client (mysqldump, mysqladmin)...${NC}"
 brew install mysql-client
 
@@ -24,13 +38,13 @@ echo -e "${GREEN}Installing LZ4 and ZSTD (required for native PostgreSQL compres
 brew install lz4 zstd
 
 echo -e "${GREEN}Installing PostgreSQL Clients (strategic versions for compatibility)...${NC}"
-echo -e "${YELLOW}Installing PostgreSQL 14, 16, and 18 (covers PG 12-18 via backward compatibility)${NC}"
+echo -e "${YELLOW}Installing PostgreSQL 14, 16, and 19 (covers PG 12-19 via backward compatibility)${NC}"
 # NOTE: Always install full postgresql@XX packages, NOT libpq.
 # libpq is a minimal client library compiled WITHOUT LZ4/ZSTD support.
 # The full postgresql@XX packages include a pg_dump binary with LZ4/ZSTD enabled.
 brew install postgresql@14  # Covers PG 12, 13, 14
 brew install postgresql@16  # Covers PG 15, 16 - includes LZ4 support
-brew install postgresql@18  # Covers PG 17, 18 (latest) - includes LZ4 + ZSTD support
+brew install postgresql@19  # Covers PG 17, 18, 19 (latest) - includes LZ4 + ZSTD support
 
 echo -e "${YELLOW}Note: Strategic versions installed - pg_dump 16 can dump PG 12-16 servers${NC}"
 echo -e "${YELLOW}This prevents compatibility issues without installing every version${NC}"
@@ -163,12 +177,13 @@ echo -e "${RED}IMPORTANT: postgresql@XX must come BEFORE /opt/homebrew/bin in PA
 echo -e "${YELLOW}The 'libpq' package installs a pg_dump WITHOUT LZ4/ZSTD support into${NC}"
 echo -e "${YELLOW}/opt/homebrew/opt/libpq/bin - if that comes first, native compression fails.${NC}"
 echo ""
-echo 'export PATH="/opt/homebrew/opt/mysql-client/bin:/opt/homebrew/opt/postgresql@18/bin:/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/opt/postgresql@14/bin:/opt/homebrew/firebird-client/bin:$PATH"'
+echo 'export PATH="/opt/homebrew/opt/mysql-client/bin:/opt/homebrew/opt/postgresql@19/bin:/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/opt/postgresql@14/bin:/opt/homebrew/firebird-client/bin:$PATH"'
 echo ""
 echo -e "${GREEN}SqlPackage needs no PATH entry - it was installed into $(brew --prefix)/bin, which is already there.${NC}"
 echo ""
-echo -e "${YELLOW}Add to ~/.zshrc permanently:${NC}"
-echo 'echo '\''export PATH="/opt/homebrew/opt/mysql-client/bin:/opt/homebrew/opt/postgresql@18/bin:/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/opt/postgresql@14/bin:/opt/homebrew/firebird-client/bin:$PATH"'\'' >> ~/.zshrc'
+echo -e "${YELLOW}Add to ~/.zshrc permanently. The first line lets fnm switch to the Node of .node-version:${NC}"
+echo 'echo '\''eval "$(fnm env --use-on-cd)"'\'' >> ~/.zshrc'
+echo 'echo '\''export PATH="/opt/homebrew/opt/mysql-client/bin:/opt/homebrew/opt/postgresql@19/bin:/opt/homebrew/opt/postgresql@16/bin:/opt/homebrew/opt/postgresql@14/bin:/opt/homebrew/firebird-client/bin:$PATH"'\'' >> ~/.zshrc'
 echo 'source ~/.zshrc'
 echo ""
 echo -e "${GREEN}Version-matching uses nearest lower version (PG13 server uses pg_dump 14, works perfectly!).${NC}"

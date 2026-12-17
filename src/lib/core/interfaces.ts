@@ -2,6 +2,9 @@ import { z } from "zod";
 import { LogLevel, LogType } from "./logs";
 import type { AdapterCredentialRequirements } from "./credentials";
 import type { ExecutionHost, TransportResolver } from "@/lib/transport/types";
+import type { NotificationPayload } from "@/lib/notifications/types";
+import type { NotificationBrand } from "@/lib/notifications/brand";
+import type { StorageRole } from "./storage-roles";
 
 /**
  * Base configuration type for adapters.
@@ -10,13 +13,6 @@ import type { ExecutionHost, TransportResolver } from "@/lib/transport/types";
  * function parameters, but implementations use their specific config types.
  */
 export type AdapterConfig = any;
-
-export interface AdapterConfigSchema {
-    name: string;
-    label: string;
-    description?: string;
-    input: z.ZodObject<z.ZodRawShape>;
-}
 
 export interface BackupMetadata {
     version: 1;
@@ -86,7 +82,7 @@ export interface BackupMetadata {
      * Whether this backup stores everything or only what changed.
      *
      * Written for **every** backup, including database-only ones that have no notion of
-     * chains yet, so the Storage Explorer can label them uniformly and a future
+     * chains yet, so the Backups page can label them uniformly and a future
      * incremental database mode does not need a second signal.
      */
     backupType?: 'full' | 'incremental';
@@ -114,6 +110,8 @@ export interface BackupMetadata {
         passed: boolean;
         trigger: 'manual' | 'post-upload' | 'scheduled';
         actualChecksum?: string;
+        /** How it was checked: by the checksum the destination keeps, or by downloading and hashing it. Absent on older checks. */
+        method?: 'native' | 'download';
     };
     /** Trigger information - what initiated the backup */
     trigger?: {
@@ -121,6 +119,12 @@ export interface BackupMetadata {
         /** Username or API key name. Only present if privacy.includeActorInMetadata is enabled. */
         actor?: string;
     };
+    /**
+     * The databases a run backed up alone, of the ones the job backs up, like a backup a customer
+     * started of one database of a shared server. Absent on a backup of the whole job. Retention
+     * judges such backups apart, by the same policy, so they never push a whole backup out.
+     */
+    onlyDatabases?: string[];
     /** Allow additional adapter-specific properties */
     [key: string]: unknown;
 }
@@ -225,8 +229,17 @@ export interface BaseAdapter {
      * Optional lightweight connectivity check that verifies reachability without writing any files.
      * Used by the periodic health check (every minute) to avoid creating test files that accumulate
      * under S3 governance/retention policies. Falls back to test() when not implemented.
+     *
+     * `context.role` names the role of a storage connection. A directory source is only ever
+     * read, so a check that would also ask for write access asks for read access alone there.
      */
-    ping?: (config: AdapterConfig, host?: ExecutionHost) => Promise<{ success: boolean; message: string }>;
+    ping?: (config: AdapterConfig, host?: ExecutionHost, context?: ConnectivityContext) => Promise<{ success: boolean; message: string }>;
+}
+
+/** What a connectivity check knows about the connection beyond its config. */
+export interface ConnectivityContext {
+    /** The role of a storage connection, see `STORAGE_ROLES`. Left out means a destination. */
+    role?: StorageRole;
 }
 
 export type BackupResult = {
@@ -327,13 +340,18 @@ export interface DatabaseAdapter extends BaseAdapter {
      * Dumps a single named database to a plain local file, without any TAR/manifest
      * wrapping. Every backup is a seekable archive holding one entry per database, and this
      * is how each entry is produced. Throws on failure.
+     *
+     * An adapter whose engine writes the dump on the server first, like SQL Server, calls
+     * `onTransfer` with the size of that file when it starts to fetch it to `destinationPath`.
+     * The run then shows the transfer against that size, not the finished work of the engine.
      */
     dumpOne?(
         config: AdapterConfig,
         dbName: string,
         destinationPath: string,
         host: ExecutionHost,
-        onLog?: (msg: string, level?: LogLevel, type?: LogType, details?: string) => void
+        onLog?: (msg: string, level?: LogLevel, type?: LogType, details?: string) => void,
+        onTransfer?: (totalBytes: number) => void
     ): Promise<{ size: number }>;
 
     /**
@@ -399,6 +417,27 @@ export type FileInfo = {
      * others.
      */
     chainId?: string;
+    /** Type recorded by the incremental chain sidecar, independent of filename templates. */
+    chainType?: 'full' | 'incremental';
+    /** A chain-folder sidecar was missing, unreadable or incomplete; do not prune it. */
+    chainMetadataUnsafe?: boolean;
+    /**
+     * The job that made this backup, read from its `.meta.json`.
+     *
+     * Retention leaves a backup of another job alone. A job named like a deleted one writes
+     * into the same folder, and the backups the deleted job left there are not its to delete.
+     */
+    jobId?: string;
+    /**
+     * The databases a run backed up alone, read from its `.meta.json`. Retention judges such a
+     * backup with the others of the same databases, apart from the whole backups of the job.
+     */
+    onlyDatabases?: string[];
+    /**
+     * Set when its `.meta.json` says `sourceType: "SYSTEM"`, a file of the configuration backup,
+     * which the retention of a job never counts or deletes.
+     */
+    configBackup?: boolean;
 };
 
 /** Optional options passed to upload() for adapters that support native checksum storage. */
@@ -418,6 +457,13 @@ export interface UploadOptions {
     mode?: number;
     uid?: number;
     gid?: number;
+    /**
+     * The part of `remotePath` below the folder a restore writes into, set on every write of a
+     * restore. An adapter whose storage follows symbolic links keeps the write inside that folder,
+     * not only inside its connection: a link an earlier restore laid there must not lead this one
+     * into the files of another job, see `restoreFolderOf`.
+     */
+    restoreRelativePath?: string;
 }
 
 /**
@@ -499,8 +545,9 @@ export interface DirectoryDownloadOptions {
      * Aborts the collection.
      *
      * Checked before the listing, by the walk itself where the adapter supports it, and
-     * before each file transfer starts. Transfers already in flight run to completion, so
-     * cancellation is bounded by one file rather than by the rest of the source.
+     * before each file transfer starts. A transfer already in flight is torn down rather
+     * than waited out - the connections underneath it are dropped, and Rsync kills the
+     * process it drives - so a cancel takes effect on a single large file too.
      */
     signal?: AbortSignal;
     /**
@@ -652,6 +699,12 @@ export interface SnapshotHandle {
     noun?: string;
 }
 
+/** Options of `StorageAdapter.read()` and `readBytes()`. */
+export interface StorageReadOptions {
+    /** The most bytes the read takes, `SIDECAR_READ_LIMIT` when left out. */
+    maxBytes?: number;
+}
+
 export interface StorageAdapter extends BaseAdapter {
     type: 'storage';
     /**
@@ -701,9 +754,18 @@ export interface StorageAdapter extends BaseAdapter {
     ): Promise<boolean>;
 
     /**
-     * Reads the content of a file as a string
+     * Reads the content of a file as a string, null when it is not there.
+     *
+     * Takes at most `options.maxBytes` (`SIDECAR_READ_LIMIT` when left out) and fails with
+     * `FileTooLargeError` from `common/read-limit.ts` past it, stopping the transfer there. The
+     * server of a destination may belong to a customer, so nothing is buffered without a bound.
      */
-    read?(config: AdapterConfig, remotePath: string): Promise<string | null>;
+    read?(config: AdapterConfig, remotePath: string, options?: StorageReadOptions): Promise<string | null>;
+
+    /**
+     * The same as `read()`, as bytes, for content that is not text, like a sealed index.
+     */
+    readBytes?(config: AdapterConfig, remotePath: string, options?: StorageReadOptions): Promise<Buffer | null>;
 
     /**
      * How many `read()` calls a caller may run against this destination at once.
@@ -763,6 +825,15 @@ export interface StorageAdapter extends BaseAdapter {
     delete(config: AdapterConfig, remotePath: string): Promise<boolean>;
 
     /**
+     * Optional: removes a folder, but only while it is empty, never with anything in it, and never
+     * the folder the destination is set to. Returns false when it holds something, is gone or is
+     * that folder. Implemented where the storage has folders of their own to delete, so a storage
+     * of objects, whose folders vanish with their last file, leaves it out, and so does an adapter
+     * whose protocol deletes a folder only with everything in it.
+     */
+    deleteEmptyFolder?(config: AdapterConfig, remotePath: string): Promise<boolean>;
+
+    /**
      * Optional: downloads an entire remote directory tree to a local directory, used by
      * directory-source (JobSource) backups. Adapters that don't implement this are handled
      * via a generic fallback (list() + per-file download()) - see
@@ -788,9 +859,10 @@ export interface StorageAdapter extends BaseAdapter {
      * than reporting a complete restore that quietly is not one.
      *
      * `target` is stored verbatim, exactly as it was collected. Resolving it would turn a
-     * relative link into one that is wrong from any other directory.
+     * relative link into one that is wrong from any other directory. `restoreRelativePath` keeps
+     * the link and its target inside the folder of the restore, as for an upload.
      */
-    createSymlink?(config: AdapterConfig, remotePath: string, target: string): Promise<void>;
+    createSymlink?(config: AdapterConfig, remotePath: string, target: string, options?: Pick<UploadOptions, "restoreRelativePath">): Promise<void>;
 
     /**
      * Optional: lists the immediate child directories of subPath (non-recursive), scoped to this
@@ -897,12 +969,31 @@ export interface NotificationContext {
     eventType?: string;
     /** Short title used as email subject / embed title */
     title?: string;
+    /** The heading of the banner in a mail when it differs from the title */
+    heading?: string;
     /** Structured key-value fields for rich rendering */
     fields?: Array<{ name: string; value: string; inline?: boolean }>;
     /** Hex colour for embeds / status indicators */
     color?: string;
     /** Optional badge label override (e.g. "Alert") */
     badge?: string;
+
+    // ── What a mail shows beyond the fields, the rest of a NotificationPayload ──
+    message?: string;
+    tone?: NotificationPayload["tone"];
+    icon?: NotificationPayload["icon"];
+    stats?: NotificationPayload["stats"];
+    problem?: NotificationPayload["problem"];
+    destinations?: NotificationPayload["destinations"];
+    usage?: NotificationPayload["usage"];
+    details?: NotificationPayload["details"];
+    note?: string;
+    actions?: NotificationPayload["actions"];
+    preheader?: string;
+    reason?: string;
+    timestamp?: string;
+    /** The name, address and time zone of the instance, read once by the sender. */
+    brand?: NotificationBrand;
 }
 
 export interface NotificationAdapter extends BaseAdapter {

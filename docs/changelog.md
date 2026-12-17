@@ -2,239 +2,704 @@
 
 All notable changes to DBackup are documented here.
 
-## v3.4.0-x1pher.13 - Destination Listing Evidence
+## v5.1.0-x1pher.1 - Maintained compatibility with official 5.1.0
 
-- Record successful remote scan start time separately from local cache writes; invalidate the scan marker on local edits. No new task or schema migration. [Upstream #251](https://github.com/Skyfay/DBackup/pull/251).
-- Update remote file size when a cached path is unchanged, and invalidate previous successful verification when the size changed. Preserve existing failed verification evidence. Upstream already handles overwrite recognition via issue #201.
-- Size and timestamp are not proof of archive content integrity.
+- Retain the five existing upstream-bound SMB, SFTP and inventory corrections (#183, #187, #247, #249, #251).
+- Preserve the existing remote scan evidence contract and invalidate it on local edits. No new scheduler or retention changes.
+- Adopt official bounded sidecar reads and folder-scoped incremental retention; remove the superseded v3-specific implementations.
 
-## v3.4.0-x1pher.12 - Archive Inventory and SMB Directory Status
+## v5.1.0 - Cloudflare D1 Backups, Pushover Notification & Security Fixes
+*Released: Nov 28, 2026*
 
-### Bug Fixes
+### ✨ Features
 
-- **Storage inventory**: Preserve archive rows for jobs without a single source when archive-specific metadata is absent, using unknown source metadata instead of failing the listing. [Upstream #247](https://github.com/Skyfay/DBackup/pull/247).
-- **SMB**: Detect mkdir failure status even when smbclient exits successfully. Do not cache a failed directory. Preserve the existing downstream containment and incremental retention behavior. [Upstream #249](https://github.com/Skyfay/DBackup/pull/249).
-
-### Validation
-
-- Added adapter and inventory regressions. Real isolated Samba reproduced the incorrect exit status and confirmed failed-parent retry, nested creation and collision handling.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.12`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-## v3.4.0-x1pher.11 - Fail-Closed Incremental Retention
-
-### Recovery Safety
-
-- **Incremental retention**: Refuse archive pruning when a listed backup lacks a valid sidecar chain ID or creation timestamp, or its chain lacks a FULL base. Keep successful uploads and report the destination retention error instead of silently orphaning restores.
-- **Upstream**: Carries the initial conservative retention guard from [issue #206](https://github.com/Skyfay/DBackup/issues/206). [PR #208](https://github.com/Skyfay/DBackup/pull/208) merged into upstream `dev` on November 10 with a different folder-scoped implementation, not backported to this 3.4.0 candidate.
-
-### Tests
-
-- Four regression scenarios cover missing FULL sidecar, orphaned incrementals, missing creation timestamp and healthy chains. Targeted local retention tests passed; candidate release CI remains a separate acceptance gate.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.11`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-
-## v3.4.0-x1pher.10 - Mixed-case SMB Directory Attributes
-
-*Released: Oct 9, 2026*
-
-### Bug Fixes
-
-- **SMB retention discovery**: Parse mixed-case DOS attribute flags, including the observed `Dn` directory type, so recursive listing can find the existing backup chains.
-
-### Tests
-
-- **SMB adapter**: Regress against observed SMB `Dn` directory rows and nested long archive names.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.10`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-
-## v3.4.0-x1pher.9 - Scoped SMB Directory Enumeration
-
-*Released: Oct 9, 2026*
-
-### Bug Fixes
-
-- **SMB listing**: Scope recursive enumeration to each SMB directory with the samba-client `directory` option and list its contents by `*`. Avoid double-quoting directory globs containing spaces.
-
-### Tests
-
-- **SMB adapter**: Validate remote directory scoping and directory listing arguments.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.9`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-
-## v3.4.0-x1pher.8 - Quote SMB Directory Paths
-
-*Released: Oct 9, 2026*
-
-### Bug Fixes
-
-- **SMB discovery**: Quote SMB listing globs to preserve directory names containing spaces, including `Home Critical Files`. Applies to the normal and raw SMB listings.
-
-### Tests
-
-- **SMB adapter**: Verify quoted listing paths with spaces.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.8`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-
-## v3.4.0-x1pher.7 - Complete SMB Backup Enumeration
-
-*Released: Oct 8, 2026*
-
-### Bug Fixes
-
-- **SMB retention discovery**: Merge parsed raw SMB rows with partial library listings. Long backup archive names no longer disappear when the SMB library still returns dot entries or short sidecars.
-
-### Tests
-
-- **SMB adapter**: Cover a partially parsed directory containing dot entries, a short file, and a long backup archive name.
-
-### Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.7`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-
-## v3.4.0-x1pher.6 - Hypershell Long SMB Filename Discovery
-
-*Released: Oct 8, 2026*
+- **Cloudflare D1**: New source that backs up and restores the D1 databases of a Cloudflare account through its API, with an API token and nothing to install. A restore keeps the database and its ID and logs a Time Travel bookmark to go back to. ([#202](https://github.com/Skyfay/DBackup/issues/202))
+- **Pushover**: New notification channel that sends push alerts through Pushover, with a priority for failures that bypasses quiet hours or repeats as an emergency until someone acknowledges it. Messages link to the run in DBackup when the instance has an address. ([#142](https://github.com/Skyfay/DBackup/issues/142))
 
 ### 🐛 Bug Fixes
 
-- **SMB backup discovery**: Includes the x1pher.5 long-filename recovery so retention and Storage Explorer can see long DBackup archive names on SMB destinations.
-- **Type correctness**: Normalize `samba-client` raw directory output from its declared `string | Buffer` result to UTF-8 text before parsing, restoring the hosted Type Check gate.
+- **history**: A long error of a failed run is cut short in the Status column of the History page instead of stretching the column. The whole error shows on hover and on the page of the run.
+- **MSSQL**: While a .bak travels from the server to DBackup, the run shows how much of it has arrived, the speed and the time left. Until now it stood at 100 percent by SQL Server for the whole transfer.
+- **storage**: A directory source on a read-only mount or with a read-only login no longer turns offline in the health check or fails Test connection. Both check a source for read access alone and write no test file there. ([#200](https://github.com/Skyfay/DBackup/issues/200))
+- **website**: The home page and the roadmap name 5.0 as the latest release, and the New pill takes its version and title from the roadmap.
+
+### 🔒 Security
+
+- **credentials**: A saved login is only sent to a new host by someone who may change every kind of connection that signs in with it, or reveal it. Someone who only manages destinations can no longer use the password of a database source on an FTP, SMB or WebDAV form, nor someone who only manages sources the SSH login of a destination. Thanks @nezirer ([GHSA-w34r-cr9x-9jwf](https://github.com/Skyfay/DBackup/security/advisories/GHSA-w34r-cr9x-9jwf))
+- **explorer**: The table browser reads only the databases and tables the explorer lists, so `sources:read` no longer reaches system schemas like `mysql.global_priv` with the password hashes of the database accounts. PostgreSQL reads a table by its schema, never one of `pg_catalog` like `pg_authid`. Thanks @nezirer ([GHSA-jqm8-vf23-56m9](https://github.com/Skyfay/DBackup/security/advisories/GHSA-jqm8-vf23-56m9))
+
+### 🎨 Improvements
+
+- **backup**: A backup takes the checksums of its archive while it writes it instead of reading the finished archive once more.
+
+### 📝 Documentation
+
+- **Cloudflare D1**: New source guide with the token setup, the lock during an export and import, and the values the export of Cloudflare cannot carry.
+- **credentials**: The credential profiles guide explains who may apply a saved login to a connection form and the limit that holds for a profile no connection uses yet.
+- **Pushover**: New notification guide with the setup of the application and the user key, the priorities and the limits of the API.
+- **wiki**: Added a note on read-only directory sources to the file backups guide.
 
 ### 🧪 Tests
 
-- **SMB adapter**: Focused suite passes 30/30.
-- **Full unit suite**: Local bounded verification passes 4,878/4,878 tests.
-- **Hosted validation**: Type Check, Lint and Docs passed on the type-fix candidate.
+- **backup**: A test checks that the checksums taken while writing match the archive on disk for plain, compressed and encrypted archives.
+- **lab**: The seed adds a job for the MongoDB of each native server, so `pnpm lab:check --run` also backs up MongoDB over SSH.
+- **ssh**: The SSH host key tests no longer fail now and then on an ed25519 key that ssh2 wrote short.
+- **tests**: The test setup cleans up the session store of better-auth at the end of every file. Its delayed cleanup could fire after jsdom was gone and fail a run whose tests all passed.
+- **website**: A lint guard fails when the shipped list of the website does not start with the latest release of the changelog or links a changelog heading that does not exist.
 
 ### 🐳 Docker
 
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.6`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Image**: `skyfay/dbackup:v5.1.0`
+- **Also tagged as**: `latest`, `v5`
+- **CI Image**: `skyfay/dbackup:ci`
 - **Platforms**: linux/amd64, linux/arm64
 
+## v5.0.0 - Multi-Tenancy for MSPs, Shared Databases, SSH Host Key Pinning, and PostgreSQL 19
+*Released: Nov 23, 2026*
 
-## v3.4.0-x1pher.5 - Hypershell Long SMB Filename Discovery
+> 🔒 **Security Update:** This release fixes two vulnerabilities in DBackup's own code ([GHSA-xfw2-4542-cvr6](https://github.com/Skyfay/DBackup/security/advisories/GHSA-xfw2-4542-cvr6), [GHSA-25xf-8j2m-jfvq](https://github.com/Skyfay/DBackup/security/advisories/GHSA-25xf-8j2m-jfvq)). Update as soon as possible.
 
-*Release validation failed on Type Check; no x1pher.5 image was published.*
+> ⚠️ **Before updating:** Most installations update without doing anything. [Updating to 5.0](https://docs.dbackup.app/user-guide/updating-to-5) names in one table the setups that need a look, like a reverse proxy, SSH connections or email with STARTTLS, and how to go back.
+
+> ⚠️ **Breaking:** Some actions need more rights or a platform admin, and the API answers `viewerPlatformAdmin` instead of `viewerSuperAdmin`. The same page lists every change for groups and API users.
+
+### ✨ Features
+
+- **api**: Tenants with their settings, members and invitations, the sharing of destinations and channels and the rules of a shared server can be managed through the API. An API key of the home tenant may carry the rights on tenants and accounts its owner holds, for the tenants its owner reaches.
+- **api**: GET /api/jobs/list and GET /api/databases/list read the jobs and the databases a page at a time with search, filters and their counts.
+- **PostgreSQL**: Added support for PostgreSQL 19. The image now ships `pg_dump`, `pg_restore` and `psql` from PostgreSQL 19, which also back up and restore every older version from 12 on.
+- **SSH**: DBackup pins the host key of an SSH server on the first connect and refuses a server that presents another one, for SFTP, rsync, databases in SSH mode and Docker Volumes over SSH. Each connection shows the pinned key and has a switch to turn the check off.
+- **SSO**: A sign-in provider can belong to a tenant. It is reached by the email domain instead of a button, and the people it adds join that tenant.
+- **tenants**: One instance serves several tenants, each with its own connections, jobs, backups, keys, templates, API keys and audit log. People work in a tenant through a group, and the head of the sidebar switches between the tenants someone may open.
+- **tenants**: Platform admins see every tenant at once in All tenants, with the jobs, connections, backups, runs and accounts of all of them. A record opens in its tenant to be changed.
+- **tenants**: Every tenant has its own groups, starting with Admin, and its admins manage them.
+- **tenants**: With more than one tenant the section Platform holds the tenants, every account and the settings of the instance. Administration holds the open tenant, with its own settings for its name, logo and notifications.
+- **tenants**: Platform groups give the people of the MSP rights on the platform and rights in all tenants or selected ones, on top of their own groups. Platform admin is the built-in platform group with every right.
+- **tenants**: A tenant admin adds people with an invitation link that works once, for an existing account or a new one.
+- **tenants**: Single databases of a shared server can be given to another tenant, by hand, by name patterns or through the API. That tenant finds the database under Connections and its backups in the Backups list, and downloads and restores its own database only.
+- **tenants**: The platform decides which tenants share with customers, the home tenant from the start.
+- **tenants**: A shared database can move to another server and keeps its older backups for its tenant. When the connection of a shared server is deleted, its tenants keep downloading their backups.
+- **tenants**: The platform makes a group once for all or chosen tenants, from presets like Client, which their admins give to people and only the platform changes. A new tenant starts with Admin and every group for all tenants.
+- **tenants**: The tenant of a shared database can start a backup of it alone, as often a day as the platform allows that tenant or a database or rule sets on its own. Such a backup shows in its History as a short run that names the database alone.
+- **tenants**: A restore a tenant starts of a shared database also shows in the History and the audit log of the tenant of the server, with the whole log.
+- **tenants**: A tenant of the MSP shares its destinations and notification channels with other tenants, which back up into a folder of their own there or name their own recipients. It sees the space each tenant takes but never its backups, and taking a destination back deletes the backups of that tenant on it.
+- **tenants**: The platform decides for each tenant whether it adds database connections, directory sources, destinations, notification channels and API keys itself. Switching one off stops new ones, and for API keys also the keys the tenant has.
+- **tenants**: Connections that reach the server DBackup runs on, like Local Filesystem, SQLite without SSH or extra options of a dump tool in direct mode, are added and changed by a platform admin of the home tenant only.
+- **tenants**: The platform blocks the connections of a tenant into the local network and allows chosen address ranges. New tenants start blocked, and a connection over SSH counts by its SSH server.
 
 ### 🐛 Bug Fixes
 
-- **SMB backup discovery**: Recover long backup filenames from raw `smbclient` directory output when `samba-client` returns an empty parsed listing, so retention and Storage Explorer can see long DBackup archive names on SMB destinations.
-- **SMB discovery safety**: Preserve x1pher.4 fail-closed behavior for recursive directory listing errors; an incomplete scan is never treated as an empty destination.
+- **api**: Changing a job through the API keeps its notification channels when the request leaves them out, and checks the destinations it names. Starting a job that does not exist answers 404 instead of 500.
+- **api**: Routes answer 403 instead of 500 when a permission is missing, cancelling a run among them.
+- **api**: An API key whose stored permissions are broken holds no permission instead of failing its requests with an error.
+- **api**: A disabled or expired API key is answered with 401 and its reason on every route instead of a 500.
+- **audit**: Cancelling a restore, verifying a backup, switching the passkey as second factor, testing a connection, reading the databases of a source and sending a test notification are written to the audit log.
+- **audit**: Turning on the second factor no longer writes a sign-in to the audit log.
+- **auth**: Two accounts made at the same moment on a new instance no longer leave it without a platform admin.
+- **backup**: A dump that stopped growing no longer counts as alive, so the check for stuck runs ends it and frees its slot.
+- **backup**: A configuration backup that the destination did not store fails instead of reporting success.
+- **backup**: A job called config-backups no longer deletes configuration backups with its retention, and such a name is refused. The own retention of the configuration backup counts only its own files.
+- **backup**: A configuration backup whose destination settings cannot be read fails instead of uploading with an empty configuration.
+- **backup**: A file that grew between the listing and the transfer is recorded with its real size, so it restores whole.
+- **backups**: The Destinations timeline of the Backups page follows the search and the filters of the list.
+- **dashboard**: Latest executions names each run like the History does instead of showing Manual Action for a restore.
+- **dashboard**: Pages that read 1000 or more jobs or connections, like Backups and the Database Explorer, load instead of failing with an error of the database.
+- **docker**: A missing or malformed ENCRYPTION_KEY stops the start of the container before the database migrations run.
+- **Docker**: Names in the run log of a volume backup are shown escaped.
+- **Firebird**: A restore into a configured alias writes into the file of that alias instead of a file named after the alias.
+- **history**: The long name of an archive in the page of a restore run breaks inside its card instead of running out of it.
+- **MSSQL**: A restore of an older backup format no longer leaves its .bak files in the shared folder or overwrites a file there of the same name.
+- **MSSQL**: A backup restored onto another server under its own name, or one whose server name cannot be read, puts its files into the data folder of that server.
+- **MSSQL**: A second log file of a restore under a new name is called `<name>_log2.ldf`, so it no longer shares the name of the log of a database called `<name>_2`. A restore, also under the original name, refuses to place a file onto a file of another database.
+- **MySQL**: Backups of MySQL 26 and later with stored procedures and functions no longer fail on `SHOW PACKAGE STATUS`. DBackup now writes the routines of these servers itself, since the bundled `mariadb-dump` takes them for MariaDB. ([#203](https://github.com/Skyfay/DBackup/issues/203))
+- **OneDrive**: A folder or file name with `#`, `?` or `%` in it is read as that name.
+- **queue**: A waiting integrity check or check of backup copies is no longer started by the queue as if it were a backup.
+- **rate limits**: The limits saved in Settings count from the next request on, also when DBackup serves HTTPS with its own certificate, where the defaults applied before.
+- **restore**: A restore that fails in the restore tool or restores no entry of an archive sends the Restore failed notification.
+- **restore**: Two restores or listings of the same backup at once no longer share a temporary file.
+- **restore**: A key picked to open a backup that is no longer in the Vault asks for a key again instead of failing with an error.
+- **restore**: A backup whose index holds a damaged line no longer takes the server down while it is read.
+- **restore**: A failed decryption or decompression of an older whole-file backup no longer leaves a half written file in the temp folder.
+- **restore**: An index that points several files at one stored file is refused as damaged instead of restoring only the first of them.
+- **restore**: A restore whose destination fails ranged reads downloads the backup once, however many reads failed at the same moment, and removes that copy at the end.
+- **restore**: The warning about restoring a backup of a newer server version compares the versions part by part, so a backup of 26.9 restored onto 26.10 no longer gets it.
+- **retention**: A file without a backup record in the folder of a job no longer counts as a backup, so restored files cannot push real backups out. Retention never deletes such a file.
+- **retention**: Retention keeps an incremental chain as a whole while the metadata of one of its backups is missing or unreadable, or its full backup is gone, so it no longer deletes a full backup that later backups still need. Other backups and complete chains go as the policy says. ([#206](https://github.com/Skyfay/DBackup/issues/206)) Thanks @X1pheR ([#208](https://github.com/Skyfay/DBackup/pull/208))
+- **rsync**: A folder setting like `./backups` or `/srv//backups` no longer puts the folder in front of every listed backup.
+- **scheduler**: Saving a job or a setting no longer keeps the replaced schedules in memory.
+- **scheduler**: A scheduled system task that still runs is not started a second time.
+- **SFTP**: A directory source whose connection has the folder `.` now collects hidden files like `.htaccess` in its root and applies the exclude patterns to them. ([#214](https://github.com/Skyfay/DBackup/issues/214))
+- **SMB**: A backup into a folder that is more than one level deep and does not exist yet no longer fails.
+- **SSO**: Signing in through a provider whose issuer has a path, like Authentik or a Keycloak realm, no longer fails on a private address with `resolves to a non-publicly-routable address`.
+- **SSO**: A sign-in through a provider that fails, and the connect of a provider in the profile, lead back to the address the browser used. They no longer lead to the address the server listens on inside its container, like `0.0.0.0:3000`.
+- **SSO**: A sign-in or a **Link** under **Profile** that the provider cannot link, since it does not mark the email as verified, says so with **Email not confirmed**. It ended on the login page or the dashboard without a word before.
+- **SSO**: Sign-in providers now ask only for the scopes `openid profile email`, so Google no longer refuses the sign-in with `invalid_scope`. Providers saved before get these scopes when DBackup updates, and so do those of an older configuration file that is restored. ([#198](https://github.com/Skyfay/DBackup/issues/198))
+- **startup**: An ENCRYPTION_KEY with a character other than 0 to 9 and a to f stops the start with a clear message instead of failing at the first secret it encrypts.
+- **storage**: A backup takes the job, server and lock of the sidecar beside it, also when a backup of the same name lies in another folder.
+- **storage**: SMB, FTP, Dropbox, OneDrive and Rsync list a folder that does not exist yet as empty instead of failing. Google Drive no longer creates a folder by listing it.
+- **storage**: Two checks of backups in the same millisecond no longer overwrite each other's result.
+- **storage**: SFTP, FTP and Dropbox list their backups right when their folder is written with a leading `./`, double slashes or another case.
+- **storage**: Listing a WebDAV, SMB, SFTP, FTP, S3, Google Drive, OneDrive or Dropbox destination ends when a folder lists itself or a folder above it, or when the server repeats its pages.
+- **storage**: A backup that a later run overwrites at the same path now shows the time, size and checks of the newest run on the Backups page. ([#201](https://github.com/Skyfay/DBackup/issues/201))
+- **Telegram**: A message sent with the parse mode Markdown is written in Markdown, so a name with `_` or `*` no longer makes Telegram refuse it.
+- **ui**: History and the Database Explorer lead to the Overview for someone without the right to see them, instead of an error page.
+- **ui**: A button in a toast, like Open the run or Undo, works while a dialog or a side panel is open.
+- **users**: Changing the email of a user to one another account holds shows a plain sentence instead of the error of the database.
+- **vault**: Recovering a key the Vault already holds is written to the audit log when the key now opens the backups of another key too.
+- **vault**: Downloading a recovery kit is written to the audit log once it succeeded, with the names of its keys.
+
+### 🔒 Security
+
+- **adapters**: A password, key or token saved with a connection is no longer sent to a new host, port, SSH server or URL by Test connection, the folder browse, the database list or a save. A connection pointed elsewhere needs the secret typed again or a saved login.
+- **adapters**: The database lists, table reads, snapshot check and SFTP folder picker of a connection form answer only what the server said, never an error message of DBackup itself.
+- **adapters**: Only a platform admin points a Local Filesystem or a SQLite file at the folder of the database of DBackup, its TLS certificate or the configuration backup, and no backup run reads or writes there.
+- **api**: The database list and the folder browse of a saved connection answer a fixed sentence for a failure of DBackup itself instead of its error text.
+- **api**: A route, action or row of a bulk action that fails answers a fixed sentence and keeps the error itself for the log.
+- **api**: The rate limits under `/api/internal/rate-limit-config` answer only the middleware of the server itself.
+- **api**: Creating, importing and recovering an encryption key, the configuration restore from a destination, the template dialogs, the switches of a sign-in provider and the own preferences check their input before anything is stored.
+- **api**: Creating a connection through the API with an unknown kind or an adapter of another kind is refused instead of skipping the permission check.
+- **api**: Starting the authorization of a Dropbox, Google Drive or OneDrive login is refused to API keys.
+- **API keys**: Only the owner of an API key and a platform admin rotate it, enable it again, change its permissions or let it run longer. Anyone else who may change API keys only renames, disables or deletes it or lets it run out sooner.
+- **audit**: The CSV export quotes a cell with a semicolon or a tab, so no spreadsheet starts a formula from it.
+- **audit**: Folder and volume reads of saved connections, restore folder checks, token checks of cloud drives and Check now are written to the audit log.
+- **auth**: Adding a passkey needs a recent sign-in, and Reset 2FA also removes the passkeys of the account. Turning off a passkey as the second factor asks for the current password.
+- **auth**: The current password can no longer be checked from the browser outside the settings that ask for it, and showing the authenticator secret needs the right to manage it.
+- **auth**: The address of the client only counts when DBackup runs on its own server, so a client can no longer choose the address of the rate limits and the audit log.
+- **auth**: Deleting a passkey asks for the current password while a passkey is the second factor. The codes of an authenticator app are limited to five tries in 15 minutes for a signed-in account.
+- **auth**: Without `BETTER_AUTH_URL`, the session cookie is marked `Secure` while DBackup serves HTTPS itself, and the start warns when `BETTER_AUTH_URL` is missing or uses plain HTTP for another host.
+- **auth**: A provider no longer signs someone into an account whose email its owner set themselves, also before the update, until they link the provider from their own profile.
+- **auth**: Five wrong current passwords in 15 minutes lock the password change of an account for 15 minutes.
+- **auth**: An API route signed in by the session cookie refuses a change that comes from another site.
+- **auth**: The address of a sign-in provider is trusted only for its own sign-in, never as the target of a redirect.
+- **auth**: Confirming the authenticator app with a code needs the permission to manage the second factor, like turning it on.
+- **auth**: Turning off the passkey as second factor no longer turns off an authenticator app.
+- **auth**: Turning off the authenticator app no longer turns off the passkey as second factor.
+- **auth**: Switching the passkey as second factor on or off, or deleting the last passkey while it is one, also needs the right to manage the second factor when no authenticator app is set up.
+- **auth**: Deleting a group with members also needs the right to change users, since its members move.
+- **auth**: The page a sign-in provider link returns to no longer signs out whoever opens it without a link of their own.
+- **auth**: The own password changes only through the Profile page, which ends the other sessions.
+- **auth**: Nobody but a platform admin sets the password, resets the second factor, ends the sessions, changes the name or email of, or deletes an account whose group may do more than they may. The Users tab locks such an account with the reason.
+- **auth**: Nobody makes, edits, gives or takes a group that may do more than they may.
+- **auth**: Setting a password, resetting the second factor, ending sessions and deleting or changing another account answer with a fixed sentence when they fail, never with the words of the database.
+- **auth**: The browser can no longer unlink a sign-in provider or the password, or switch the passkey as second factor, around the profile permissions and the audit log.
+- **auth**: The own name and email change only as far as the profile permissions allow, also for someone who may change users. The own second factor is reset under Profile only.
+- **auth**: A code of the second factor no longer marks the browser as trusted, so every sign-in with a password asks for the second factor.
+- **Azure SQL**: A stored config can no longer move the connection into an SSH mode the adapter does not have.
+- **backup**: An incremental backup starts a full one when the index of the previous backup was changed at the destination.
+- **backup**: A backup that takes longer than the longest a run may take fails, also while it still reports progress, so one slow source cannot hold the runs of everyone else. The time is one day by default and set in Settings > General.
+- **backup**: Only a platform admin signed in to DBackup changes, schedules or starts the configuration backup, which an API key and a group with the right to change the settings no longer do.
+- **backup**: Only a platform admin changes or deletes the destination of the configuration backup, reveals, changes or signs in elsewhere with its saved logins, restores files into it and reveals or exports its key. A key is no longer tried on a configuration backup file by anyone else.
+- **backup**: A configuration backup at a destination restores only when it is encrypted.
+- **backup**: A directory source can no longer pack a file of the DBackup server into a backup through a crafted name or a link in its listing. Such entries are left out and named in the run log, and the run ends as Partial.
+- **backup**: Small files are bundled by the size they arrived with, never by the size the source listed.
+- **backup**: A directory source fails with a clear message when it lists more than 10 million entries, a name longer than 32 KB or names that add up to more than 2 GB.
+- **backups**: Locking a backup, trying a key on one, deleting several and restoring a configuration backup from a destination refuse a path that leaves the destination.
+- **cloud storage**: The page after authorizing Dropbox, Google Drive or OneDrive shows only DBackup's own messages, never text from the address.
+- **config backup**: A key the configuration backup was encrypted with before stays locked like the current one once another key is picked.
+- **connections**: A connection of a kind someone may not see answers like one that does not exist.
+- **connections**: Test connection keeps the server version with a saved connection only when it tested that connection.
+- **connections**: A failed SSH test answers a fixed sentence instead of the words of an error inside DBackup.
+- **connections**: Testing a connection or its SSH login, checking its access or its snapshots and reading databases, tables or rows from the fields of a form need the right to change that kind of connection.
+- **connections**: A connection is checked against the fields of its type before it is saved, also through the API, and every port must be a whole number from 1 to 65535.
+- **credentials**: Revealing a saved login and downloading the recovery kit fail when their audit entry cannot be written.
+- **credentials**: Only a platform admin saves an SSH login that uses the SSH agent of the server.
+- **credentials**: Someone who may only see connections, like a Viewer or a read-only API key, can no longer have a saved login sent to a host of their choosing by a connection test or the remote folder browse. Thanks @realtasty ([GHSA-xfw2-4542-cvr6](https://github.com/Skyfay/DBackup/security/advisories/GHSA-xfw2-4542-cvr6)) and @Santoshkumarpuppala ([GHSA-25xf-8j2m-jfvq](https://github.com/Skyfay/DBackup/security/advisories/GHSA-25xf-8j2m-jfvq))
+- **database**: The downloaded database holds no sessions or verification codes, and the temporary copies that hold keys are readable by DBackup alone.
+- **Database Explorer**: The MySQL and MariaDB client of the table browser no longer runs commands of its own, so a table or column name cannot start a program beside DBackup. The SQLite and MongoDB browsers search and sort only by real columns.
+- **deps**: Better Auth moves to 1.7 and minimatch to 11, and MSAL, `systeminformation`, `gaxios` and `deepmerge-ts`, which other packages pull in, to patched releases, so `pnpm audit` finds nothing. None of the advisories they close reached DBackup, which uses neither the Better Auth plugins nor the options they concern.
+- **deps**: Next.js is updated to 16.4.6 in the app and on the website, which closes two critical remote code executions without sign-in, in the image optimizer and in `use cache`. nodemailer, `basic-ftp`, zod and eight packages that others pull in move to patched releases.
+- **Docker**: A job's source names exactly one Docker volume, so a path like `/etc` no longer reaches folders of the host. A backup never stops the container DBackup runs in.
+- **Docker Volumes**: A restore into Docker Volumes needs a named volume and no longer takes the volume from the backup.
+- **email**: A channel set to STARTTLS refuses a server that does not offer it instead of sending the login unencrypted.
+- **encryption**: A backup that its run recorded as encrypted is no longer restored or downloaded when the file at the destination is not encrypted.
+- **encryption**: A backup is opened only with an authentication tag of full length.
+- **file backups**: An exclude pattern that would take very long to match, or a list of more than 256 patterns with a slash, brackets or braces, is refused when it is saved. A run leaves out such a pattern saved earlier with a warning in its log, and a restore takes only patterns a save would take.
+- **Firebird**: Backups and reads attach without the triggers of the database where the login may skip them, so a trigger of the database never runs with the login of DBackup.
+- **Firebird**: The host and port of a Firebird source are checked before they go into the connection string of gbak and isql.
+- **Firebird**: A restore no longer replaces a file named only by the backup. A database that is no alias of the target source needs a path picked for it.
+- **FTP**: FTPS checks the certificate of the server unless the new switch Trust the server certificate is on. Connections saved earlier keep accepting every certificate until the switch is turned off.
+- **history**: Cancelling a run needs the right that starts it, so a restore needs `storage:restore` and only a platform admin cancels a configuration restore. The History pages offer Cancel only on runs the viewer may cancel.
+- **jobs**: The folder of a directory source can no longer leave the folder its connection is set to. A job saved with such a folder fails its run until the folder is changed.
+- **logs**: The server log hides passwords, tokens and the logins in connection strings.
+- **MongoDB**: The password no longer shows in the process list while mongosh runs, and a restore under a new name escapes the name in the patterns of mongorestore.
+- **MongoDB**: mongodump and mongorestore read the password or the connection string from a temporary `--config` file instead of their arguments. This needs the MongoDB Database Tools 100.3.0 or newer.
+- **MySQL**: A restore under a new name writes a name with a backtick safely, and the Database Explorer quotes its values safely whatever the SQL mode of the server.
+- **MySQL**: A restore no longer runs shell commands or reads, writes or sends local files that a dump asks for. In direct mode a client that cannot turn these off is refused with its version.
+- **MySQL**: A restore target whose name holds a backtick is quoted as one name when the database is created, and the client gets the target as `--database`.
+- **MySQL**: A password with a line break or a NUL character is refused on save and before every run. Without a password the client tools read no option file of the DBackup server, and no client call sends local files to the server.
+- **notifications**: The generic webhook escapes names and messages for the Content-Type of its template, so a name can no longer change the payload. Teams shows names as plain text, never as links.
+- **notifications**: The custom headers of the generic webhook are stored encrypted and are no longer shown to someone who may only see the channel.
+- **notifications**: The generic webhook encodes the fields of a form body and escapes XML bodies. Discord and ntfy no longer take markup or line breaks from a name in a title.
+- **notifications**: Slack, Discord, Telegram, Gotify and ntfy show names of jobs and connections as plain text, never as links or mentions.
+- **PostgreSQL**: Queries of the catalog inside a database run with the catalog alone on the search path, and the Database Explorer names every function and operator of its reads in `pg_catalog`. The owner of a database cannot hand functions of their own to the login of DBackup that way.
+- **PostgreSQL**: The Database Explorer and the restore quote their values safely whatever the string setting of the server.
+- **PostgreSQL**: The tools get a database name of a job, a restore or the table browser always as a name, so a name that reads like a connection string no longer connects to another server.
+- **Recovery Kit**: The recovery script refuses an index that names a folder outside the output folder and never writes through a link.
+- **Recovery Kit**: The recovery script reads link paths with backslashes the way Linux and macOS do, and removes a link it laid that points out of the output folder.
+- **Recovery Kit**: Symbolic links that lead out of the output folder or lie inside another link of the backup are skipped instead of laid.
+- **Redis**: The password reaches redis-cli as `REDISCLI_AUTH` instead of `-a`, so it shows in no process list and in no command over SSH. This needs redis-cli 5 or newer.
+- **restore**: A configuration backup at a destination opens only with the key of the configuration backup or a key the admin picks, never with any other key of the Vault. A restore that brings back no account is refused.
+- **restore**: A restore never writes through a link that already stands at a file's name or in a folder below the restore folder.
+- **restore**: A restore to the original folder needs a backup that a run of the job recorded, and anything else needs the right to change the target connection. A restore over rsync or FTP no longer writes through a link in a folder below the restore folder.
+- **restore**: Trying a key on a backup waits for its share of memory like every other read of the index, so many tries at once no longer fill the memory of the server.
+- **restore**: Restores, downloads and checks of backups keep their temporary files in a folder only DBackup reads.
+- **restore**: A backup whose index lets files of a bundle overlap or reach past it is refused as damaged.
+- **restore**: A file restore refuses a target folder that leaves its connection with `..` or a part a storage reads as one.
+- **restore**: A restore into Docker Volumes without SSH is for a platform admin alone. A file restore into another place than the folder or volume the backup read needs the right to change the connection it writes into.
+- **restore**: Only a platform admin restores a `.meta.json`, a file into a config-backups folder or named like a configuration backup, or a file named like a backup or its index into a backup destination.
+- **restore**: A file restore no longer lays a symbolic link whose target is absolute or leads out of the folder it restores into, nor anything below another link of the same backup, and names each one in the log instead.
+- **restore**: A database name of a job, a restore target or a mapping that starts with a hyphen is refused, so no tool reads it as an option.
+- **restore**: Older multi-database backups and incremental chains no longer take a name stored in the backup as a path. A tampered backup can no longer write or read files outside the restore folder.
+- **restore**: A restore stops reading a backup that inflates past what DBackup ever writes and reports it as damaged. This covers bundles, entries that lie about their size, indexes far larger than their stored size and older whole-file backups.
+- **restore**: Restored files never get setuid, setgid or the sticky bit, and they get their owner back only in the place the backup was read from.
+- **restore**: A download of restored files names every entry inside one plain folder of its source.
+- **restore**: A destination that ignores byte ranges or sends more than a read asked for fails the read as a damaged backup.
+- **restore**: An older multi-database backup whose manifest is larger than 16 MB is refused as damaged before it is read.
+- **restore**: A restore checks the free space of the temporary folder before it starts, and the index of a backup is no longer downloaded to that folder.
+- **restore**: A file index whose fields hold values of another type than DBackup writes is refused as damaged.
+- **rsync**: A connection config can no longer set the address ssh dials or the options of the host key check itself, which could run a command on the DBackup server. Fields of that kind are refused when a connection is saved or tried.
+- **rsync**: A username with `:`, `/`, spaces or a leading hyphen is refused when the connection or its saved login is saved and before any command runs.
+- **rsync**: A folder or job name that starts with a hyphen is no longer read as an option of a command on the server.
+- **rsync**: The host and port of an rsync destination are checked before they reach ssh, so a stored value can no longer add ssh options or turn the transfer into a local copy.
+- **rsync**: A directory source no longer copies devices, pipes, owners, groups or links of the server, and links are still backed up as links.
+- **rsync**: Downloading or reading a backup no longer recreates a symbolic link of the remote server on the DBackup server, and the local rsync must take `--no-links`. A download from any destination that leaves anything but a regular file fails.
+- **rsync**: Downloading or reading a backup transfers one file at most, so a path that is a folder on the server fails instead of copying the folder.
+- **S3**: Listing a bucket stops reading one page of the answer past 16 MB instead of loading whatever the server sends.
+- **S3**: Error answers and answers without content from an S3 server are read only up to 1 MB.
+- **server**: Without `TRUSTED_PROXIES` only a reverse proxy on the same machine is trusted, so a device of the local network can no longer name its own address for the rate limits and the audit log.
+- **settings**: An uploaded TLS certificate is checked in full and against its key before it replaces the one the server starts with.
+- **setup**: A configuration backup uploaded at the first start unpacks to at most 2 GB, and only the last one checked is held.
+- **SMB**: A path, folder or file name with a semicolon, a double quote or a control character is refused before smbclient runs, so no name can run another smbclient command.
+- **SMB**: Shadow copies refuse a server, share or id that rpcclient would split into more than one command or read as an option.
+- **SMB**: The password reaches smbclient and rpcclient through the environment instead of their command line, where other users of the machine could read it.
+- **SMB**: A user name or domain with a `%` is refused, since smbclient reads what follows it as the password. Names a share lists with a slash, a backslash or of dots alone are left out of a directory source.
+- **SQLite**: A restore under a new name always lands in the folder of the source.
+- **SSH**: A private key that asks for an excessive cost to unlock it is refused instead of holding up the server.
+- **SSH**: A private key with a passphrase is unlocked once per process instead of at every connect, for SSH logins and SFTP destinations alike, so a key that is slow to unlock no longer holds up the server at every health check.
+- **SSH**: The passwords of PostgreSQL, Firebird and Redis no longer show in the process list of a server reached over SSH.
+- **SSH**: Temporary files on a remote host are created exclusively, so a file or link left under the same name fails the write instead of receiving a login.
+- **SSO**: The link that ends connecting a provider in the profile only accepts a token DBackup made, so a crafted link no longer signs someone out.
+- **SSO**: The link that ends connecting a provider in the profile only works in the browser that started it.
+- **SSO**: A sign-in through a provider no longer marks an email the owner of the account set themselves as verified, so the provider links no other identity to that account by its email.
+- **SSO**: An issuer with a wildcard, a question mark or a user part is refused when a provider is saved and never trusted.
+- **SSO**: Linking a sign-in provider to the own account from the browser needs the right to manage the own sign-in providers and always goes into the audit log.
+- **SSO**: Checking a sign-in provider answers a fixed sentence instead of the words of the failed request and writes an entry to the audit log.
+- **SSO**: Deleting a group writes an audit entry for every sign-in provider whose default group it changes.
+- **storage**: Only a platform admin downloads or restores a file that is encrypted with the key of the configuration backup.
+- **storage**: The PowerShell command of a download link escapes typographic quotes in the file name.
+- **storage**: At most two checks of a backup download it at once, and a check of a known size first makes sure the temporary folder has the space free.
+- **storage**: The OAuth callbacks and token checks of Google Drive, Dropbox and OneDrive show a fixed sentence instead of the error text of the provider or the server.
+- **storage**: Local Filesystem no longer follows a symbolic link out of its folder when it writes, reads, lists or deletes.
+- **storage**: Listing the folders of a Local Filesystem connection or the volumes of Docker without SSH needs the right to change jobs or to restore.
+- **storage**: A configuration backup on a destination is downloaded, opened and restored file by file only by a platform admin who is signed in, and never through a link.
+- **storage**: Connecting Google Drive, Dropbox or OneDrive finishes only for the person and the login that started it.
+- **storage**: Deleting in the Storage Explorer refuses the root folder of a destination.
+- **storage**: A download link opened without signing in only serves a file that was shared as a link.
+- **storage**: Local Filesystem no longer lays a symbolic link whose target leads out of its folder.
+- **storage**: The backup routes no longer list, download, delete, lock or verify files of a directory source.
+- **storage**: Deleting or locking a backup refuses a path that leaves the destination, like a `..` folder or a leading slash.
+- **storage**: The backup routes and the folder check of a restore refuse a path that leaves the destination through backslashes or percent escapes.
+- **storage**: Downloads stage their file in the temporary folder of DBackup under a random name.
+- **storage**: The folder browser of an SFTP, FTP or SMB connection no longer lists folders above the folder the connection is set to.
+- **storage**: The connection tests and reads of SMB and Rsync write their temporary files into a private folder under a random name. FTP writes none at all anymore.
+- **storage**: Temporary files of downloads, restores and the configuration backup get names nobody can guess, and a temporary file is never written through an existing file or link.
+- **storage**: Reading the metadata and the index of a backup stops at a size limit instead of loading whatever the destination sends. A listing leaves an oversized `.meta.json` out with a log line and reads the sidecars a few at a time.
+- **storage**: Listing a WebDAV folder stops reading the answer of the server past 256 MB.
+- **storage**: A download to a client that reads slowly no longer holds the whole file in the memory of the server.
+- **templates**: A naming pattern names one file, so a slash or a leading dot in it no longer writes or deletes files outside the folder of the run.
+- **templates**: Seeing which jobs and destinations a retention policy reaches, with the times of their backups, needs the right to see jobs.
+- **ui**: The pages allow no plugins, no forms to other sites and no framing, and avatars and the login image are served as images only.
+- **uploads**: A picture for a profile or the login page and a configuration backup that are larger than allowed are refused before they are read, also when they arrive without a length.
+- **users**: Two platform admins who delete each other at the same time no longer leave the instance without one.
+- **users**: Saving a user checks the name, email, time zone and date formats before storing them.
+- **vault**: Trying a key on a backup to bring it into the Vault also needs the right to see the backups.
+
+### 🎨 Improvements
+
+- **api**: Deleting a job over the API logs a failure and answers a refusal with its own status.
+- **api**: Pages, Server Actions and API routes read the database only through the services.
+- **audit**: A change of the group of a user names the user and the group. The entries of a new password, a reset second factor, ended sessions, a changed account, an unlinked sign-in provider and bulk changes, also of the alerts of several destinations, name what they changed.
+- **audit**: Changes of the own second factor, backup codes and passkeys, the old and new end of an edited API key and tests of an SSH login are written to the audit log.
+- **audit**: Ending the own sessions on the Profile page goes into the audit log.
+- **audit**: Browsing the folders of a connection form or of the server DBackup runs on, and the snapshot check, write an entry into the audit log.
+- **audit**: A wrong code of the second factor and a passkey that was turned down go into the audit log as failed sign-ins.
+- **audit**: The bulk actions of the API on jobs, connections and credential profiles name the records they changed, and reading the tables or rows of a database writes an entry.
+- **audit**: A key tried on a backup is written to the audit log also when it does not open the backup or matches a key the Vault holds already.
+- **auth**: Checking an API key no longer blocks the server while it hashes the key.
+- **auth**: A link into the dashboard opened while signed out leads back to its page after signing in.
+- **backup**: Bundles of small files are compressed without blocking the server.
+- **dashboard**: The Overview, the Timeline, the schedule picker, the History and the Connections page load much faster with many jobs and connections.
+- **dashboard**: The Jobs page and the Database Explorer load their lists a page at a time from the server, so they open quickly with many thousands of jobs and databases.
+- **dashboard**: Storage by destination on the Overview shows ten destinations per page with a pager below, instead of one long list.
+- **deps**: React, Tailwind CSS, the AWS SDK, the Dropbox SDK and the development tools move to their latest patch releases.
+- **docker**: A start that applies database migrations first keeps a copy of the database beside it. The three newest copies stay.
+- **history**: The Summary of a restore run tells each step like a backup does, with where it read from and how much, and a row for every database and folder it restored. A database row opens to its command and the lines of its tool.
+- **restore**: A restore of an older whole-file backup stops when the temp folder runs out of space instead of filling it, and large archive indexes are read one at a time.
+- **storage**: A destination listing reads only the `.meta.json` files beside its backups and keeps only the fields it shows.
+- **storage**: Downloading an older encrypted backup with its metadata builds the ZIP as a stream without compression and no longer holds up the server while it does.
+- **templates**: The built-in templates of older installations keep their dates as numbers like every other row.
+
+### 🔄 Changed
+
+- **API**: The job routes answer 400 for a field of the wrong type, like an object where an id belongs.
+- **api**: GET /api/sso-providers answers a signed-in person only and refuses API keys.
+- **api**: GET /api/users and GET /api/groups answer viewerPlatformAdmin in place of viewerSuperAdmin.
+- **api**: The recovery kit is requested with `POST /api/vault/recovery-kit` and the ids of the encryption profiles in the body.
+- **auth**: An instance without `BETTER_AUTH_URL` that serves HTTPS itself gives the session cookie a new name, so everyone signs in once more after the update.
+- **auth**: Switching passkey sign-in off refuses a passkey as the first factor on the server, not only on the login page. A passkey as second factor still works.
+- **auth**: The right to see the settings no longer lists the encryption keys and the templates.
+- **auth**: The SuperAdmin group became the group Admin with every permission, and its members became platform admins. Only platform admins manage the sign-in providers, restore a configuration and download the database.
+- **auth**: Restoring from Recently deleted and deleting for good need the new permission Tenant settings. Groups that could change the settings get it with the update.
+- **Docker**: The compose file of the quick start sets `TRUSTED_PROXIES=none`, for an install without a reverse proxy in front.
+- **MongoDB**: A connection to a single host talks to that host alone and no longer to the members of a replica set it announces.
+- **notifications**: Discord, Slack, Teams, Generic Webhook, Gotify and ntfy follow a redirect only to the same host. A send redirected to another host fails with a message naming where it led.
+- **Notifications**: The title of a backup notification, the email subject included, starts with the outcome again, like `Backup Successful: <job>`, `Backup Partial: <job>` and `Backup Failed: <job>`. The heading inside the email stays as it is. ([#209](https://github.com/Skyfay/DBackup/issues/209))
+- **queue**: Runs at the same time counts only backups, so a running restore or check of copies no longer holds a backup back.
+- **restore**: A full restore refuses a directory source without a target folder instead of writing into a folder named after the source.
+- **server**: `TRUSTED_PROXY_HEADER` names the header the trusted proxy writes, `x-forwarded-for` by default or `x-real-ip`, and the other header is ignored.
+- **server**: `pnpm start` runs the server of the Docker image instead of `next start`.
+- **server**: The log warns once when a forwarded header arrives from a private address while `TRUSTED_PROXIES` is unset.
+- **SMB**: The share address must have the form `//server/share` or `\\server\share` with a server name, an IPv4 address or an IPv6 address without brackets.
+- **SSO**: The sign-in providers list the linked people only to a platform admin and to whoever may see the accounts of the platform.
+- **storage**: Changing the alerts of a destination needs the right to manage destinations instead of the right to change the settings.
+- **vault**: The Credentials tab of the Vault needs the right to see the Vault as well as the saved logins, like the search.
+- **WebDAV**: A redirect to another host is no longer followed.
+
+### 📝 Documentation
+
+- **API keys**: Fixed the length of a key and the path of its service in the developer guide.
+- **docs**: New guides for tenants, shared databases and shared destinations and channels, for admins and for developers. The guides of users, groups, permissions, API keys with platform keys, SSO and the audit log describe platform admins and tenants.
+- **docs**: The permissions guide explains that changing a retention policy removes backups without the right to delete them.
+- **docs**: The AI transparency section of the README is now called "Development, Testing & Security". The docs home page shows the same text instead of an older version.
+- **docs**: Updating to 5.0 names in one table the setups that need a look before the update, with the details of each below and the way back.
+- **docs**: The AI transparency section of the README names the end-to-end tests among the checks behind the code.
+- **SSO**: The guide names the two settings of Pocket ID a sign-in needs, the allowed user groups of the client and verified emails.
+- **wiki**: The installation guide explains the beta versions, and the developer guide how to release one.
 
 ### 🧪 Tests
 
-- **SMB adapter and retention**: Added long-filename regression coverage; focused SMB and retention suites pass 45/45.
+- **connections**: The tests of the connection form no longer leave an error behind now and then.
+- **e2e**: Browser tests cover signing in with a password, the code of an authenticator app or a backup code as the second factor, a passkey as the first or the second factor, and SSO through a Dex identity provider in the lab. The tests open DBackup at localhost, which a passkey needs, and forward that port to a remote lab host.
+- **e2e**: A lab service whose start failed on a host port that was taken gets a new container, so DBackup finds it by name again instead of failing every test that uses it.
+- **e2e**: A run trims the build cache of the Docker host to 10 GB after it built the image.
+- **lab**: The dev lab and the end-to-end tests now run PostgreSQL 19 as well.
+- **lab**: The dev lab and the end-to-end tests now include MySQL 26, and the MySQL dataset has a stored function beside its procedure.
+- **lint**: Lint guards keep direct database queries out of the routes and Next.js out of the services.
+- **restore**: The Smart Recovery test that tries every profile no longer fails now and then.
+- **SSH**: The tests of a new ed25519 key and of a key with a passphrase no longer fail now and then when ssh2 writes the key a byte short.
+- **SSO**: An end-to-end test signs in through the provider of a tenant that blocks the local network, refused until the range of the provider is allowed.
+- **tenants**: A test calls every Server Action like the sweep over the API routes does, with the ids of another tenant in its arguments, which it takes from the signature of each action. Nothing of the other tenant may be in a result, change, or end up linked from the first.
+- **tenants**: A test calls every API route as the admin of one tenant, with a session, with an API key and as someone of a platform group that reaches that tenant only, with the ids of another tenant in the path, the query and the body. Nothing of the other tenant may be in an answer, change, or end up linked from the first, and no request or process may use its servers or logins.
+- **tenants**: Tests pin two rules mutation testing found unguarded: a platform group gives its rights only in the tenants of its scope, also to someone who is a member of another tenant, and an upsert never finds the row of another tenant by its id, which the import of a configuration backup relies on.
+- **tests**: The unit tests run against an empty database and an encryption key of their own, so they never read the dev.db or .env of a checkout.
+
+### 🔧 CI/CD
+
+- **build**: The type check of the image build, the CI and the pnpm scripts runs with a heap of 6 GB, since the default of Node no longer fits.
+- **Docker**: The image takes the Prisma CLI from the lockfile, pins SqlPackage and keeps everything root runs out of reach of the app's user. The build leaves out every `.env` file except `.env.example`, and the build caches of TypeScript.
+- **docker**: The image build retries its downloads, so a mirror that drops the connection no longer fails it.
+- **e2e**: The end-to-end tests of MongoDB run on Ubuntu 22.04, since MongoDB 8.0 does not start on the kernel of the newer GitHub runners.
+- **lab**: The customer server of the end-to-end tests starts again after it was stopped hard, instead of restarting for good.
+- **release**: A tag with any suffix, like `v4.1.0-beta.1`, never moves `latest` or the major tag of the image and is published as a pre-release on GitHub.
+- **release**: `pnpm version:bump beta` sets the next beta without using up the changelog fragments, and `pnpm release:tag dev` tags it on dev.
+- **release**: The notes of a GitHub release come from `pnpm changelog:notes`, for a beta from the fragments with what is new since the beta before it. The workflow makes them before it builds an image.
+- **release**: A beta runs the end-to-end tests and keeps the CI image and the README on Docker Hub of the last release.
 
 ### 🐳 Docker
 
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.5`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Image**: `skyfay/dbackup:v5.0.0`
+- **Also tagged as**: `latest`, `v5`
+- **CI Image**: `skyfay/dbackup:ci`
 - **Platforms**: linux/amd64, linux/arm64
 
-
-## v3.4.0-x1pher.4 - Hypershell SMB Retention Discovery Safety
-
-*Released: Oct 8, 2026*
+## v4.0.2 - Rate Limit and Session Security, MySQL Restore Fixes, and a Faster Dashboard
+*Released: Oct 12, 2026*
 
 ### 🐛 Bug Fixes
 
-- **SMB retention discovery**: Recursive SMB listing now fails closed when any subdirectory cannot be enumerated instead of silently returning a partial backup inventory. This prevents retention and Storage Explorer from treating an incomplete scan as if no backups exist.
+- **auth**: A session ends after the length set under Settings > Sign-in, counted from the sign-in. Every session was extended by seven days on each visit, so the setting never took effect and nobody who came back once a week was ever signed out.
+- **MySQL**: A MySQL or MariaDB restore into a database of another name keeps binary data and text byte for byte. It replaced bytes that were no valid UTF-8 and could split a long row in two.
+- **MySQL**: Turning TLS off works with every client tool. Backups and restores of MySQL 5.7 failed with the MariaDB client of the Docker image, and the client of MySQL 8.0 or later failed over SSH.
+- **WebDAV**: A destination whose folder holds no backup yet no longer logs an error after every run.
+- **website**: The home page and the roadmap no longer scroll sideways on phones, and the cards of the roadmap fit the screen.
+
+### 🔒 Security
+
+- **auth**: A client can no longer get around the rate limits, among them the one on sign-in attempts, or put another address into the audit log by naming it in `X-Forwarded-For`. DBackup reads the header only from a reverse proxy in a private network or one named in `TRUSTED_PROXIES`, which also takes `cloudflare` for the edge servers of Cloudflare.
+- **auth**: The rate limits count an IPv6 address by its /64 network, so a client cannot take a new address for every request.
+
+### 🎨 Improvements
+
+- **dashboard**: The Overview loads several times faster on instances with many jobs, destinations and a long history.
+- **history**: The History page counts its filters without reading the log of every run, and shows its rows and numbers loading instead of an empty list.
+- **storage**: A finished backup scans only the destinations of its job again instead of every destination.
+
+### 📝 Documentation
+
+- **website**: The answers on supported versions name the versions the test lab runs.
+- **wiki**: The testing guide describes the tests that exist and how to write one.
+- **wiki**: A new Dev Lab page explains how to run DBackup against every database engine and destination for development.
+- **wiki**: The installation guide explains how DBackup finds the address of a client behind a reverse proxy or Cloudflare and when to set `TRUSTED_PROXIES`.
 
 ### 🧪 Tests
 
-- **SMB adapter**: Added regression coverage proving recursive subdirectory list failures are propagated rather than skipped.
+- **e2e**: End-to-end tests with Playwright replace the integration tests against single containers and run the Docker image beside the servers of the dev lab. They back up and restore every database engine, a folder and to every destination with the content compared, and go through the first start and a backup in the browser.
+- **tests**: The tests of the configuration backup, Recently deleted and the restore at startup now run with the unit tests in CI.
+
+### 🔧 CI/CD
+
+- **ci**: Validate also runs the end-to-end tests after an approval, on pull requests into main and on those into dev that touch the app or its end-to-end tests. A last job of Validate passes once every other check passed.
+- **docker**: An image built from a checkout no longer contains the development database of that checkout.
+- **lab**: A dev lab starts every database engine, storage server and notification receiver in Docker and fills the dev database with the first user, all connections and sample jobs. `pnpm lab` shows its commands in a menu, with a status that says what runs, what is missing and what to run next.
+- **scripts**: The Multipass test VM, the old test containers with their seed scripts and four unused one-off scripts are removed.
 
 ### 🐳 Docker
 
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.4`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Image**: `skyfay/dbackup:v4.0.2`
+- **Also tagged as**: `latest`, `v4`
+- **CI Image**: `skyfay/dbackup:ci`
 - **Platforms**: linux/amd64, linux/arm64
 
+## v4.0.1 - Offline First Start, Docker Socket and Rsync Fixes, and Updated Guides
+*Released: Oct 10, 2026*
 
-## v3.4.0-x1pher.3 - Hypershell Multiplexed SFTP Collection
+### ✨ Features
 
-*Released: Sep 30, 2026*
-
-### ⚡ Improvements
-
-- **SFTP source collection**: Preserve the single reusable SSH/SFTP connection introduced in x1pher.2 while allowing concurrent directory and file operations to multiplex over that one connection.
-- **SFTP throughput**: Requested file concurrency now controls SFTP operations rather than SSH handshake count, avoiding handshake storms without serializing every file.
-
-### 🧪 Tests
-
-- **SFTP adapter**: Added regression coverage proving parallel downloads overlap while connect() is still called exactly once.
-
-### 🐳 Docker
-
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.3`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
-- **Platforms**: linux/amd64, linux/arm64
-
-## v3.4.0-x1pher.2 - Hypershell Bounded SFTP Collection
-
-*Released: Sep 30, 2026*
+- **website**: A new integrations page lists every database, storage and notification adapter with a search. PostgreSQL, MySQL, MariaDB, MongoDB and Redis each have a page of their own in English and German.
+- **website**: The website is in German as well as English, follows the language of the browser and offers Auto, English and Deutsch to choose from. The blog posts are translated as well.
 
 ### 🐛 Bug Fixes
 
-- **SFTP source collection**: Reuse a single SSH/SFTP connection for directory collection and transfer sessions even when higher file concurrency is requested, preventing parallel handshake storms on remote sources.
-- **SFTP handshake recovery**: Retry one transient handshake timeout or connection reset, then fail boundedly without creating duplicate backup executions.
+- **docker**: A new container starts without internet access. The image ships the Prisma schema engine, which every first start downloaded from `binaries.prisma.sh` before.
+- **jobs**: The None option of the PostgreSQL dump compression says that DBackup compresses the dump, not the whole backup.
+- **Recovery Kit**: The instructions in the kit and the help of the tool say that `--extract` writes into the folder it is given.
+- **Rsync**: A run over rsync no longer warns that it could not create `/home/nextjs/.ssh/known_hosts`. ([#178](https://github.com/Skyfay/DBackup/issues/178))
+- **website**: The preview pictures of the site and of every blog post are sent as images again, so link previews can show them.
+- **website**: The post on vendor lock-in names the right restore tools for PostgreSQL and Redis and describes the Recovery Kit as it works today.
+- **website**: The home page no longer shows a weekly summary that DBackup does not send.
+- **website**: The website no longer hangs on an iPhone or iPad, and taps there respond right away. Phones and tablets keep its large effects still, show plain frames instead of the spinning borders and draw the glows without a blur.
 
-### 🧪 Tests
+### 🎨 Improvements
 
-- **SFTP adapter**: Added regression coverage for single-connection directory walks, reusable transfer sessions, one transient retry, and persistent-failure bounds.
+- **docker**: An unreadable Docker socket now names the fix in the error, which is running DBackup with `PGID` set to the group that owns the socket ([#167](https://github.com/Skyfay/DBackup/issues/167)).
+- **website**: Every blog post has an illustration and a color of its own that its page takes on, and it shows the GitHub avatar of its author.
+- **website**: Search engines and link previews get a title, a description and a picture for every page, a sitemap without redirects and richer structured data for the app and the blog.
+- **website**: The plain text of a message for structured data and social cards keeps no stray angle bracket.
+
+### 📝 Documentation
+
+- **docs**: The Docker Volumes guide names the group ID to run DBackup with when the socket is not readable, says why `group_add` and `user:` do not work and what to do on a host whose socket belongs to no `docker` group ([#167](https://github.com/Skyfay/DBackup/issues/167)).
+- **docs**: The contributing guide asks that issues and pull requests made with AI are tested on a real setup before they are opened.
+- **docs**: The README says how independent researchers have reviewed DBackup so far, with a link to the published security advisories and to the documented backup format.
+- **docs**: The developer guide describes the steps of a release.
+- **wiki**: The guides for PostgreSQL, MySQL, MongoDB, Redis and Valkey describe the tools, the archive and the restore of the current version, and no longer promise Sentinel, the oplog or restore options that do not exist.
+- **wiki**: The pages on encryption, compression, verification, destinations and the Recovery Kit describe the archive and `dbackup-recover.js` as they work today.
+- **wiki**: The development setup lets the setup scripts install Node and pnpm, instead of the newest Node from Homebrew on macOS.
+
+### 🔧 CI/CD
+
+- **ci**: The release groups the entries of each changelog section by component, in the order of the alphabet, so the lines about one part of DBackup stand together.
+- **ci**: Every pull request writes its changelog entries into a file of its own, which the release collects into the changelog, so pull requests no longer conflict over it.
+- **ci**: The release thanks the author of a pull request from outside the project at the end of each of its changelog entries, with a link to the pull request.
+- **ci**: The dev server allows the hosts of `BETTER_AUTH_URL` and `TRUSTED_ORIGINS`, so hot reload also works when it is opened from another machine.
+- **ci**: The Docker build of a pull request into main runs as its own workflow, so a release no longer lists it as a skipped job.
+- **ci**: The Docker build of a pull request into main waits for one approval instead of one per platform, so a run sends a single review request.
+- **ci**: A `.node-version` file pins Node 24 for local development, the version CI and the Docker image use.
+- **ci**: The setup scripts for macOS and Debian install Node in the version of `.node-version` and pnpm 10, through fnm on macOS and NodeSource on Debian.
+- **ci**: The Debian setup script installs the Firebird 5 client tools `gbak` and `isql` as well as `lz4` and `zstd`, like the Docker image.
+- **ci**: The Debian setup script now installs the MongoDB Database Tools on Ubuntu, where its apt source named the wrong component.
+- **ci**: The Debian setup script runs through a second time instead of stopping at the PostgreSQL signing key it already wrote.
+- **ci**: The version bump runs through on Linux as well, where it stopped at the OpenAPI files.
+- **ci**: The release no longer refuses a version whose beta the changelog lists already.
+- **ci**: `pnpm toolbox` shows the release and maintenance commands in one menu, and each still runs on its own.
+- **ci**: The version bump stops at CodeQL alerts open on dev until you confirm, and `pnpm codeql:check` lists them on its own.
+- **ci**: `pnpm release:tag` tags the release on main with the title from the changelog and pushes the tag, and `pnpm release:untag` deletes a tag here and on GitHub.
+- **ci**: `pnpm changelog:amend` adds the fragments to a version block the version bump wrote already.
+- **ci**: `pnpm audit:check` runs `pnpm audit` for the app, the docs and the website.
 
 ### 🐳 Docker
 
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.2`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Image**: `skyfay/dbackup:v4.0.1`
+- **Also tagged as**: `latest`, `v4`
+- **CI Image**: `skyfay/dbackup:ci`
 - **Platforms**: linux/amd64, linux/arm64
 
-## v3.4.0-x1pher.1 - Hypershell SMB Destination Parent Creation
+## v4.0.0 - Redesigned Interface, Global Search, Air-Gapped Destinations, and Recently Deleted
+*Released: Oct 4, 2026*
 
-*Released: Sep 29, 2026*
+> ⚠️ **Before updating:** Back up the database first. Stop the container and copy the folder mounted at `/data`, or at least `/data/db` with every `dbackup.db` file in it. The first start of this version runs all database migrations, which can take a while on an instance with a long history. Leave the container running until its log shows `All migrations have been successfully applied`, since a container stopped halfway leaves a migration marked as failed and the next start stops with an error.
+
+> ⚠️ **Breaking:** Retention now follows a renamed job into the folder of its old name, where its backups stayed untouched until now. The first run of such a job after updating removes the backups there that its policy no longer keeps, all at once. Locked backups stay, so lock anything in the old folder you want to keep before updating. The Backups page lists those backups under the job, and the retention step of that first run names every folder it looked at.
+
+> ⚠️ **Breaking:** The configuration backup is a copy of the whole database now, always encrypted, and restores only as a whole. One that was on without an encryption key fails until a key is picked under **Settings → Configuration backup**. A restore replaces the database, so what was added after the backup is gone and the history becomes the one of the backup, which is empty without **Include the history**. A single deleted key, login, connection, job or user comes back from **Settings → Recently deleted** instead, and the JSON files of older versions still restore in parts.
+
+> ⚠️ **Breaking:** The API no longer returns the configs of the connections a job uses, neither in `GET /api/jobs` nor in the answer to creating, changing or cloning a job, where a connection keeps its `id`, `name` and `adapterId`. `GET /api/jobs` also moved `lastRunAt` and `nextRunAt` to `overview.lastRun.startedAt` and `overview.nextRunAt`, lists the exclude presets of a folder as `excludePatternPresetIds` and leaves out `updatedAt` and the `id` of each destination entry.
+
+> 💙 **Thank you** to everyone who reported bugs and shared ideas for this release. DBackup stays free and open source, and if it saves you time, you can now support it through [GitHub Sponsors](https://github.com/sponsors/Skyfay).
+
+### ✨ Features
+
+- **ui**: Every page is redesigned in a new color palette where dialogs, menus and buttons take the color of their task, with a sidebar that collapses to icons and a search in the header, Ctrl+K or ⌘K, that finds every job, connection, backup, run, person and setting you may open. Lists show their numbers as tiles and a dot on their tab for what needs a look, open a record in a side panel, offer its actions with a right click and turn into cards on a phone.
+- **ui**: Tables keep the columns, the order and the row height each user picks, and the profile sets the rows per page, now up to 100, and the row height every table starts with.
+- **dashboard**: The overview names a failing job and can run it again, shows trend cards, switches between the latest runs and the jobs and fits its backup calendar to the screen. It also works on phones.
+- **setup**: The Quick Setup is one page with its parts one under the other and the backup they add up to beside them. Every part takes a connection or key you have or adds a new one on the spot.
+- **setup**: Someone who may set DBackup up starts on the Quick Setup after signing in while there is no database, directory source, destination or job yet. The Overview stays one click away in the sidebar.
+- **connections**: The Connections page shows every connection with its status, response time, health checks of the last day, the jobs that use it and its last backup, as a table, as cards or as a list with the details beside it. Several connections turn their health alerts, their use for restores, their integrity checks or their air-gapped state on or off in one step.
+- **connections**: A new connection starts from one searchable list of types grouped by kind, and its form shows one part at a time with what is done or still missing. The folder of an S3, SFTP, FTP, WebDAV, SMB or Rsync connection is picked in a browser of its folders before it is saved.
+- **jobs**: The Jobs page shows each job with its last run, its error or live progress, its latest runs, its destinations and its next run, plus a timeline by the hour with the queue and a list of every planned run. The file names of a job warn when two runs would get the same name and overwrite each other.
+- **jobs**: The job form shows one part at a time with what is done or still missing, picks connections, keys and templates from searchable lists that also add new ones, and has parts of its own for compression and for incremental backups with a drawing of the chain. The schedule is picked as hourly, daily, weekly, monthly or cron, with the next runs and a warning when runs would wait for a free slot in the queue.
+- **jobs**: The API trigger dialog creates a key with the two permissions the API needs and fills it into every script and pipeline example.
+- **docker**: The volume picker of a job lists the volumes by Compose stack with the containers that mount each one, and shows which containers the job stops in which order.
+- **storage**: The Backups page lists every backup with the destinations that hold a copy and marks a missing one, as a table, a timeline by day or cards. Its Destinations tab shows the status, size, growth and alerts of every destination and changes the alerts of several at once.
+- **storage**: A backup opens with its copies, its chain, its content and its last integrity check. **Download...** packs any mix of its databases and folders into one tar.gz or writes a curl, wget or PowerShell command for a server, and **Verify integrity** checks one copy or all of them.
+- **storage**: A destination connected only now and then, like a USB disk or a NAS that is only on for its backups, can be marked **Air-gapped**. While it is away, runs skip it and stay a success, it raises no offline alert and no missing copy, and an optional notification reports the first run that left it out.
+- **restore**: The restore page shows each database of a backup beside the server it goes to with what happens to it, and restores a backup with databases and folders in two steps.
+- **Redis**: The restore of a Redis or Valkey backup writes one script for a Docker container, a Compose service, a Linux service or a Windows service, or shows the same commands step by step. The script checks that Redis will read the dump before it stops anything and keeps the old dump.
+- **explorer**: The Database Explorer lists every database of every server with the jobs that back it up and its last backup, shows the tables and rows of a database live and restores one database from a day of its timeline. Its Servers tab shows every server with the versions it ran and marks one too old for its newest backups.
+- **history**: The History page lists backups, restores, system tasks and notifications in one place. A run opens as a page with its steps, a summary of each step, its live progress and its log with every problem told once in plain words.
+- **vault**: The Vault lists saved logins with the connections that use them and encryption keys with a Key ID, the jobs and backups they protect and their last recovery kit. A new key offers its recovery kit right away, and Import key reads a key back from one.
+- **templates**: The Templates page lists retention policies, file names, schedule presets, notifications and exclude patterns with everything that uses them. Editing a retention policy shows what the next run removes, and deleting a template names what depends on it.
+- **users**: Users & Groups has tabs for users, groups, API keys, the audit log and SSO, with a side panel for every row. Admins set the password and end the sessions of a user, groups are edited area by area with a sentence for every permission, and API keys start from a task like CI/CD and can be edited without a new secret.
+- **audit**: The audit log tells every entry as a sentence with the address, browser or API key it came from and what changed before and after, and marks a sign-in from a new place. A timeline shows who did how much on which day, and Export CSV downloads the entries the filters keep.
+- **SSO**: A new sign-in provider is set up beside the steps to take in the provider, its client secret is never shown again, and the people it adds join a group picked for it instead of starting without one.
+- **settings**: The Settings page lists its parts with the state of each and a search, keeps changes in a bar until they are saved, and shows the system tasks and the system notifications as lists with their schedule, last run, channels and a test.
+- **settings**: Deleted keys, saved logins, connections, jobs and users wait under **Settings → Recently deleted** for 30 days, where they come back with everything that belonged to them. The message after a delete offers Undo.
+- **settings**: The new system task **Optimize the database** gives the unused space of the database back to the disk on the first of every month.
+- **auth**: **Settings → Passwords** sets what a new password needs, as Basic, Standard, Strong or rules of its own, which every password field ticks off and the server enforces. The login page is redesigned and can show a picture of your own.
+- **config**: The configuration backup is a copy of the whole database, so it brings back everything, and a restore shows what the backup holds before it replaces the database and restarts DBackup. A new instance restores one on its sign-up page with the key from its recovery kit.
+- **profile**: The Profile page is built like Settings, renames passkeys, makes new backup codes and sets the colors of every task, like Add, Edit and Delete, from a set like Colorblind friendly or one of your own.
+- **api**: The new `GET /api/jobs/{id}/runs` returns the latest runs of a job with its success rate, `GET /api/jobs/schedules` the schedules with the slots of the queue and `GET /api/jobs/timeline` the runs of every job a week back and ahead. `POST /api/adapters/bulk` also switches the health alerts, restores, integrity checks and air-gapped state of several connections.
+- **api**: New endpoints find anything with `GET /api/search`, list runs with `GET /api/history/runs`, databases and their servers with `GET /api/databases` and backups across every destination with `GET /api/storage/explorer`. `GET /api/notification-logs` filters by `channel` and adds the numbers of the last 30 days with `stats=true`.
+- **website**: The home page, the blog and the roadmap have a new design in a dark and a light theme, with a live backup run in the hero and the dialogs of the app to try out. The roadmap runs shipped work and plans along one timeline, and the blog has a table of contents in every post and an RSS feed.
+- **notifications**: Every mail has the look of the app, with a banner in the color of its status, the key numbers as tiles, errors in plain words and buttons that open the run, job or destination. It follows dark mode, names the instance as its sender, says why it was sent and is also what **Send test** sends.
 
 ### 🐛 Bug Fixes
 
-- **SMB destinations**: Create missing destination-relative job and chain parent directories recursively and idempotently before uploading backup metadata, archive indexes, and archives.
-- **SMB path safety**: Reject absolute or parent-traversal destination paths before any directory creation and propagate non-collision `mkdir` errors with the exact failing destination-relative parent.
+- **MySQL**: Backups of MySQL and MariaDB hold stored procedures, functions and events and read InnoDB tables from one snapshot, as the guide always said, with three switches under Options to turn them off. A login that may not read events or routines gets a warning in the run instead of a failed backup.
+- **Rsync**: A directory source over rsync copies exactly the files its backup lists, with the exclude patterns read like everywhere else, and its folder tree works on servers without GNU find, like macOS or a NAS with BusyBox. Files in nested folders went missing before, and the run failed on a file that never arrived.
+- **Rsync**: An incremental backup of a directory source over rsync transfers only the files that changed. It pulled the whole source again on every run. ([#166](https://github.com/Skyfay/DBackup/issues/166))
+- **Rsync**: Cancelling a run stops a running rsync directory transfer. It waited for the whole folder to arrive first.
+- **Rsync**: A directory source over rsync with a large tree, like 20,000 files, no longer fails while listing them with `stdout maxBuffer length exceeded`. ([#168](https://github.com/Skyfay/DBackup/issues/168))
+- **Rsync**: Additional rsync options like `-avz` reach rsync as they were written. They turned into `--avz` before, which rsync refuses.
+- **ssh**: An ed25519 key generated in DBackup always works now. About one in 256 came out a byte short and never connected, so a key like that needs to be generated again.
+- **retention**: A job named like a deleted one no longer deletes the backups the deleted job left in its folder.
+- **jobs**: A run of a job waits while another run of the same job is still going, and every run keeps its temporary files in a directory of its own. With more than one queue slot, two runs could plan the same step of an incremental chain or write into the same file before.
+- **jobs**: A cloned job keeps the retention policy of each destination, its naming template, its integrity checks and its incremental settings, which fell back to the defaults before.
+- **jobs**: A finished backup no longer loses the list of its databases and destinations to the last write of its log.
+- **jobs**: A cron expression the scheduler cannot read can no longer be saved to a job, a schedule preset or a system task, and a deleted schedule preset hands its schedule to the jobs that followed it right away.
+- **jobs**: The schedule picker shows its times the way the scheduler runs them, instead of converting them through the time zone of the browser.
+- **templates**: The default retention policy and the default file name template can no longer be deleted or unset, and the built-in policies can no longer be deleted. Destinations that followed the default kept every backup without a word before, and jobs without a template could write files named `{name}_` and a date.
+- **templates**: The preview of a naming template ends in .tar like the backup files and shows the time of the scheduler's time zone, instead of .sql and the time of the browser.
+- **templates**: The exclude groups of DBackup skip folders like node_modules, .git or .Spotlight-V100 at any depth of a backed up folder, where they matched only at its top or not at all. An incremental job with such a preset starts a new full backup on its next run.
+- **storage**: The storage history chart shows a destination that shrank with a minus sign.
+- **storage**: A destination that cannot be listed keeps the size and count of its last successful scan instead of an estimate, and the dashboard shows how old they are. The scan of a local destination no longer fails when retention deletes a backup while it runs.
+- **restore**: Someone who may restore but not download can restore folders, which the count of the picked files turned down before.
+- **vault**: Deleting an encryption key that a job or the configuration backup still uses is refused, where the job went on without encryption before.
+- **api**: The examples of the API trigger and the `skyfay/dbackup:ci` image end on a Partial or Cancelled run, where they waited forever, stopped with an unknown status or timed out. The CI image exits with 2 for a Partial run and waits up to an hour, set with `DBACKUP_TIMEOUT`.
+- **api**: `GET /api/notification-logs` and `GET /api/notification-logs/{id}` answer 403 instead of 500 to a caller without `history:read`.
+- **connections**: Authorizing a cloud drive again checks the new token instead of still reporting the old one as expired, and the file browser of a path field answers a missing login or permission with 401 or 403 instead of a server error.
+- **users**: Deleting a user or a group and resetting a second factor ask first, and an account can no longer delete itself. The members of a deleted group move to a group picked for them instead of losing all access.
+- **users**: A user created by an admin gets a group right away and no longer starts with an open session nobody signed in with.
+- **audit**: The audit log records sign-ins through SSO and the reset of a second factor, keeps the name of a deleted user and finds the names in its entries.
+- **audit**: The filters of the audit log keep every picked value instead of only the first.
+- **notifications**: The reminder picked for a system notification is saved and can be turned off, also for storage alerts, and each event names its own default. Every save dropped it before, so reminders kept coming every 24 hours.
+- **notifications**: Send a test of a system notification reports a failure when nothing went out and also works while the event is off, and removing the last own channel of an event no longer sends it to the default channels without a word.
+- **notifications**: A system task that stops with an error sends **A system task failed**, once until it runs through again. The event was listed but never sent.
+- **notifications**: Tab moves on from the recipients of an email channel instead of staying in the field.
+- **config**: A configuration restore onto a new instance no longer stops on a foreign key error and names what it could not bring back. A job whose key does not come back is paused instead of backing up unencrypted, and users with a second factor are no longer locked out. ([#171](https://github.com/Skyfay/DBackup/issues/171))
+- **config**: The configuration backup deletes its oldest files again as **Keeps** says, and a new one shows on the Backups page right away.
+- **config**: Restore from a file takes configuration backups up to 10 MB, where it failed on any file over 1 MB.
+- **settings**: A system task set to run at start no longer runs again whenever a job or a setting is saved, and Run now answers right away and never starts a task that runs already. A task started through the API names the API key in History, and the schedule of the configuration backup applies again on instances that came from an older version.
+- **settings**: A new self-signed certificate keeps the old one when openssl fails, and an uploaded EC or Ed25519 key is checked against its certificate like an RSA key.
+- **settings**: The certificate no longer shows HTTPS as off when it cannot be read, or as expired on its last day. A certificate upload that fails no longer leaves its dialog loading.
+- **settings**: Passkey sign-in can no longer be turned off while `DISABLE_EMAIL_LOGIN` and no sign-in provider leave it the only way in.
+- **SSO**: Deleting a sign-in provider no longer counts people with a passkey among those who cannot sign in afterwards, and its callback URL starts with `BETTER_AUTH_URL` instead of the address the admin opened DBackup at.
+- **profile**: The profile picture takes files up to 5 MB, as the page says, where it failed on any picture over 1 MB.
+- **profile**: The sessions of the profile name an iPhone or iPad as iOS instead of macOS.
+- **auth**: A rotated API key shows the same eight characters of its start in the list as a new one, where it showed four.
+- **ui**: Copy buttons work on an instance served over plain HTTP, like an address in the local network, and say so when a copy fails.
+- **ui**: An instance without internet access no longer waits up to 5 seconds on every page for the check for new versions.
+- **ui**: A page opened after the session ended leads to the login page instead of a page that does not exist.
+
+### 🔒 Security
+
+- **auth**: The browser can no longer create an account once the first one exists. Anyone could sign up before, and an account made with the email of someone who later signed in through a provider got linked to them with a password its maker knew.
+- **auth**: An API key never does more than the group of its owner, checked at every request, and rotating the key of someone else needs a group that may do everything the key may. Anyone who may change API keys could give a key any permission before.
+- **auth**: The rate limits count over their whole window again. The counters started over every 30 seconds, which allowed twice the sign-in attempts in a window of a minute.
+- **profile**: What a group may change of the own profile, like the email, the password or the second factor, now holds on the server too, where only the page hid the buttons. Change password refuses a wrong current password, which it took before, so a signed-in browser was enough to change it.
+- **users**: Only a SuperAdmin moves, deletes, signs out or resets the second factor of a SuperAdmin, and nobody changes their own group. Anyone who may change users or groups could do so before, up to giving their own group every permission.
+- **SSO**: Only a SuperAdmin manages sign-in providers, a disabled provider signs nobody in, and a provider adds new people only when it is set to, which the browser decided before. The SSO tab no longer sends client secrets to the browser, and the Keycloak provider checks its URL like the others.
+- **config**: Only a SuperAdmin restores a configuration backup, which brings back users and groups, and Restore from a file writes the upload only into the temp folder, whatever path its name holds.
+- **jobs**: Listing, creating, changing and cloning a job no longer answers with the stored configs of its connections, and notification templates no longer send those of their channels. Reading jobs or templates was enough to get them before.
+- **vault**: The Vault no longer sends the stored key of an encryption profile to the browser when it lists, creates, imports or renames profiles.
+- **connections**: The health history of a connection needs the read permission of its kind, and the folder browsers of Google Drive, Dropbox and OneDrive need the right to change destinations. Reading any kind of connection was enough for both before.
+- **connections**: The file browser of a path field no longer follows a link into a system folder like /proc, the Google Drive folder browser only takes real folder IDs, and the Dropbox and OneDrive browsers turn down a path with a `..` part.
+- **audit**: Changing, deleting and cloning a job, restores, downloads and deletes of a single backup, cancelled runs, settings, config imports, sign-in providers, revealed keys, sign-outs and failed sign-ins are written to the audit log. The browser can no longer write sign-ins of its own.
+- **Rsync**: rsync starts without a shell, so a path or file name with a semicolon or a pipe can no longer run a command on the DBackup server. The unmaintained npm package `rsync` is gone.
+- **deps**: Next.js is updated to 16.3.8 in the app and on the website, which closes a critical remote code execution in `next/og`, and nodemailer 10 closes five advisories in the email notifier. `adm-zip`, `basic-ftp`, `undici`, `nanoid`, `@xmldom/xmldom` and nine more packages move to patched releases.
+
+### 🎨 Improvements
+
+- **storage**: Download links for databases and folders stream, so the first bytes arrive at once instead of after the whole download was written to a temp file, and a tar.gz of several databases and folders packs about twice as fast.
+- **connections**: Deleting connections leaves out the ones a job or a notification template still uses and names them first, and the Connections page and the dashboard stop asking for updates while their browser tab is hidden.
+- **auth**: While `OIDC_AUTO_REDIRECT` sends the login page to a provider, the page offers another way to sign in. A passkey that counts as the second factor is asked for right after the password, without a field for a code.
+- **history**: Cancel run asks before it stops a run and says that a stopped restore may leave its database half restored.
+- **ui**: An error shows a page of DBackup with Try again and an ID to find it in the log, and an unknown address a page with a way back, where both showed the bare page of Next.js before. Every page names its browser tab and shows the shape of its content while it loads.
+
+### 🔄 Changed
+
+- **ui**: The Storage Explorer is called Backups and sits under Backup in the sidebar, Access Management is called Users & Groups, and the system tasks, the system notification events and the lists of the Connections page have names that say what they hold. Links to the old addresses still lead to the new pages.
+- **api**: Deleting a job, a connection or a saved login through the API moves it to Recently deleted like in the app, also in bulk. `?permanently=true`, or `"permanently": true` in a bulk request, deletes it for good and needs `settings:write`.
+- **api**: `GET /api/adapters/{id}/health-history` averages only the checks that passed and adds the slowest one, since when the status holds and when a check last passed. The success rate of `GET /api/dashboard/stats` counts a partial run as one that did not succeed.
+- **api**: `POST /api/storage/{id}/download-url` takes `databases` and `selections` like `restore-files` and returns the link as `data.url` with `data.token` and `data.fileName`, and a `GET` with the token tells its maker whether the link was fetched. A download that broke off can run again with the same link.
+- **api**: `POST /api/settings/system-tasks` turns down an unknown task or a schedule the scheduler cannot read with 400, and `PUT` answers 409 while the task runs already. `GET` also returns the last run of each task with what it did and the setting it follows.
+- **settings**: The configuration backup includes the history by default, and run logs are kept for a year instead of 90 days. An instance that saved either setting before keeps its choice.
+- **settings**: Check for updates and the stuck run watchdog follow their settings under General, so each has one switch. An update turns the setting off once where only the task was off.
+- **system**: The Database versions task also lists the databases of every server with their sizes, which the Database Explorer shows without asking the servers.
+- **profile**: A new password from **Change password** signs you out of every other browser, and profile pictures live in the database, so they come back with a configuration backup. Pictures saved by earlier versions move there on the first start.
+- **api**: A profile picture loads from `GET /api/avatar/{userId}` instead of `/api/avatar/{filename}`.
+- **auth**: A new API key runs out after 90 days unless another end is picked, and two keys can no longer share a name.
+- **vault**: Importing a key the Vault already holds is refused with the name of the key that has it.
+- **SSO**: The provider ID of a sign-in provider can no longer change once it is saved.
+- **notifications**: The title of every notification names the job, connection or destination first, like `postgres-nightly failed`, in every channel. Its times follow the time zone under **Settings → General** instead of UTC.
+
+### 🗑️ Removed
+
+- **dashboard**: The job status donut and the year picker of the backup calendar are gone. Past years stay available through `GET /api/dashboard/calendar?year=`.
+- **explorer**: The General and Version History tabs of the Database Explorer are gone. The timeline marks each new version of a server and the page of a server lists every version it ran.
+- **history**: The System Tasks tab and the log dialog of the History page are gone. The system tasks are a group of the Type filter, and a run opens as a page of its own.
+- **connections**: The red banner about credential profiles from the update to 2.0.0 is gone. A connection without its login still says so in its row.
+- **config**: The Include secrets switch of the configuration backup is gone. Every configuration backup holds the secrets now and is always encrypted.
+
+### 📝 Documentation
+
+- **docs**: Every guide follows the new pages, with new guides for the Backups page, History, the Database Explorer, the audit log, Settings and Recently deleted. The guides of connections, jobs, templates, the Vault, users, groups, API keys and SSO describe their new tabs, panels and dialogs.
+- **docs**: The guides no longer describe what DBackup does not do, like a `storage:write` permission, several email domains for one SSO provider or the `{name}` token of file names. The MySQL guide names the dump flags DBackup really passes and the rights a backup and a restore need.
+- **api**: The API reference documents the new endpoints, like the search, the runs of a job and of the History page, the Database Explorer, the backups of every destination, the folder browser of a connection and download links, and lists every bulk endpoint and bulk action again. The download of a recovery kit has its real address.
+- **docs**: The developer guide explains the task colors, the adapter form, how audit entries and deletes are kept and how the configuration backup copies the database.
+- **docs**: A security policy explains how to report a vulnerability privately, and the contributing guides base every pull request on the dev branch.
+- **docs**: The `docker run` examples write both secrets to a `.env` file once and read it with `--env-file`, so a container made again for an update keeps its keys.
+- **docs**: The installation guide backs up the right database folder before an update and says to leave the container running until the migrations are done.
+- **docs**: The README is shorter and opens with a banner of the new interface on a desktop and a phone instead of a video of the old one.
 
 ### 🧪 Tests
 
-- **SMB adapter**: Added focused regression coverage for recursive parents, idempotent existing directories, bounded error propagation, and destination-root containment.
+- **tests**: New tests cover the new pages and the server code behind them, from Settings, Recently deleted and the configuration backup to air-gapped destinations and the MySQL dump flags, partly against real SQLite files and database containers.
+- **tests**: The design guard also catches boxes that scroll sideways and checks the primitives, and its baselines are at zero. New guards check that every dashboard page has a loading state and a title, that the retired connection pages redirect and that both copies of the API reference match.
+
+### 🔧 CI/CD
+
+- **ci**: Lint, type check, unit tests and the docs build also run on pull requests into dev, not only into main.
+- **ci**: Every pull request also lints and builds the website.
+- **ci**: A pull request into main can also build the Docker image for amd64 and arm64 without publishing it and check that it starts, once a maintainer approves the run.
+- **github**: The repository shows a Sponsor button for GitHub Sponsors, and a daily workflow draws the sponsors into the Sponsors section of the README.
+- **deps**: The pending patch and minor releases are picked up across the app, the website and the docs, among them React 19.3, Better Auth 1.6.33, Zod 4.6, Vite 8.3, ESLint 10.12 and the AWS SDK. `tar-stream` stays on 3.2.0 and `webdav` on 5.10.
 
 ### 🐳 Docker
 
-- **Image**: `ghcr.io/x1pher/dbackup:3.4.0-x1pher.1`
-- **Upstream baseline**: `Skyfay/DBackup v3.4.0`
+- **Image**: `skyfay/dbackup:v4.0.0`
+- **Also tagged as**: `latest`, `v4`
+- **CI Image**: `skyfay/dbackup:ci`
 - **Platforms**: linux/amd64, linux/arm64
 
 ## v3.4.0 - Single Database Restores and Downloads, Data Retention Improvement, and Bug Fixes
@@ -2456,3 +2921,4 @@ All notable changes to DBackup are documented here.
 - **backup**: Pipeline architecture - job runner refactored into modular steps with dedicated service layer
 - **queue**: Max 10 concurrent jobs with optimized MySQL/PostgreSQL streaming
 - **ui**: DataTables with faceted filtering, Command-based Popovers, and Recovery Kit card UI
+

@@ -11,7 +11,13 @@
  * Server Actions forward it, client components render it.
  */
 
-import { getErrorMessage } from "@/lib/logging/errors";
+import { logger } from "@/lib/logging/logger";
+import { userMessage } from "@/lib/logging/user-message";
+
+const log = logger.child({ module: "Bulk" });
+
+/** What a failed row says when its error was not written for the user. The log has the error. */
+export const BULK_ROW_FAILED = "This one failed. The server log has the details.";
 
 /**
  * Most rows one bulk request may carry.
@@ -42,7 +48,10 @@ export function emptyBulkResult(): BulkResult {
 }
 
 /**
- * Runs `fn` for every id, collecting outcomes instead of stopping at the first error.
+ * Runs `fn` for every id, collecting outcomes instead of stopping at the first error. A row
+ * answers the message of an error written for the user (`isUserMessage`), any other error goes to
+ * the log and the row answers `BULK_ROW_FAILED`, since the words of a driver or the database may
+ * name hosts, paths or secrets.
  *
  * Sequential on purpose. These operations contend on the same rows, the same scheduler and
  * the same remote storage endpoint, so a parallel fan-out would multiply lock contention
@@ -63,7 +72,7 @@ export async function runBulk(
             result.failed.push({
                 id,
                 name: nameOf?.(id),
-                error: getErrorMessage(error),
+                error: userMessage(error, BULK_ROW_FAILED, log, "A row of a bulk action failed", { id }),
             });
         }
     }
@@ -98,13 +107,31 @@ export function summarizeBulkResult(result: BulkResult, labels: BulkLabels): str
     if (total === 0) return `No ${plural} ${labels.verbPast}`;
 
     if (failed === 0) {
-        return `${succeeded} ${succeeded === 1 ? labels.noun : plural} ${labels.verbPast}`;
+        return `${countNoun(succeeded, labels)} ${labels.verbPast}`;
     }
 
     if (succeeded === 0) {
         // Nothing happened, so the infinitive reads better than a past participle.
-        return `Could not ${labels.verb} ${failed} ${failed === 1 ? labels.noun : plural}`;
+        return `Could not ${labels.verb} ${countNoun(failed, labels)}`;
     }
 
     return `${succeeded} of ${total} ${plural} ${labels.verbPast}`;
+}
+
+/** A count with its noun, like "1 connection" or "7 connections". */
+export function countNoun(count: number, labels: BulkLabels): string {
+    return `${count} ${count === 1 ? labels.noun : labels.nounPlural ?? `${labels.noun}s`}`;
+}
+
+/**
+ * Title and note of the list of rows a bulk action could not process. Reads
+ * "1 connection was not deleted" over "7 of 8 deleted", or over "Nothing was deleted".
+ */
+export function describeBulkFailures(result: BulkResult, labels: BulkLabels): { title: string; note: string } {
+    const succeeded = result.succeeded.length;
+    const failed = result.failed.length;
+    return {
+        title: `${countNoun(failed, labels)} ${failed === 1 ? "was" : "were"} not ${labels.verbPast}`,
+        note: succeeded === 0 ? `Nothing was ${labels.verbPast}` : `${succeeded} of ${succeeded + failed} ${labels.verbPast}`,
+    };
 }

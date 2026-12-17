@@ -77,7 +77,7 @@ const profiles = await listCredentialProfiles("OAUTH");
 
 ### `listCredentialProfilesWithCounts(type?)`
 
-Same as `listCredentialProfiles` but includes a `usageCount` field — the total number of `AdapterConfig` rows referencing this profile (across both primary and SSH slots).
+Same as `listCredentialProfiles`, plus `usageCount`, the number of `AdapterConfig` rows referencing this profile across both primary and SSH slots, and `usedBy`, the adapter IDs of those rows, each listed once. The login picker in the connection form uses `usedBy` to suggest the profiles that connections of the same adapter already use. Served by `GET /api/credentials?includeCounts=true`.
 
 ### `getCredentialProfile(id)`
 
@@ -145,6 +145,14 @@ Access to credential profiles is controlled by the `CREDENTIALS` permission cate
 // Server Action guard example
 await checkPermission(PERMISSIONS.CREDENTIALS.READ);
 ```
+
+### Applying a saved login
+
+A slot accepts any profile of its type, and the types cross the kinds of connections: database sources share `USERNAME_PASSWORD` with FTP, SMB and WebDAV, and `SSH_KEY` sits in the SSH mode of a source and in SFTP and Rsync destinations. So the type alone never decides who may use a profile. Every route that applies a profile to a config of a form, or saves it on a connection, calls `assertMayApplySavedLogin` or `assertMayUseSavedLogins` from `src/lib/auth/saved-login-access.ts`:
+
+- `credentials:reveal` passes, since it shows the secret anyway.
+- Otherwise the caller needs the write permission of every kind of connection that already signs in with the profile. A profile no connection uses is open to whoever may change the kind it is applied to.
+- The profiles of the saved connection the form tries or the edit changes pass while its config keeps the address it has stored (`sameAddress`), so an operator still tests and edits a connection an admin gave a shared profile.
 
 ## `secretStatus` Map
 

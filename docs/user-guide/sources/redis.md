@@ -1,6 +1,6 @@
 # Redis
 
-Redis is an in-memory data structure store used as a database, cache, message broker, and streaming engine. DBackup supports Redis backups using the native RDB snapshot format.
+Redis is an in-memory data store used as a database, cache, message broker, and streaming engine. DBackup backs it up as an RDB snapshot, the native Redis format.
 
 ## Supported Versions
 
@@ -9,137 +9,103 @@ Redis is an in-memory data structure store used as a database, cache, message br
 | 2.8+ |
 
 ::: info Valkey
-[Valkey](https://valkey.io) is a Redis-compatible fork supported from version 7.2+. Use the dedicated **Valkey** source type for correct version display in DBackup. Existing Redis sources also connect to Valkey servers without changes.
+[Valkey](https://valkey.io) is a Redis-compatible fork supported from version 7.2+. Use the dedicated **Valkey** source type so the source is labelled Valkey and its restore guide uses `valkey-cli`. A Redis source connects to a Valkey server as well.
 :::
 
 ## Connection Modes
 
 | Mode | Description |
 | :--- | :--- |
-| **Direct** | DBackup connects via TCP and runs `redis-cli` locally |
-| **SSH** | DBackup connects via SSH and runs `redis-cli` on the remote host |
+| **Direct** | DBackup connects to the Redis port and runs `redis-cli` itself |
+| **Over SSH** | DBackup logs into a server over SSH and runs `redis-cli` there. Marked **Beta** in the form |
 
 ## Architecture
 
-DBackup uses `redis-cli --rdb` to download RDB snapshots.
+DBackup runs `redis-cli --rdb`, which asks the server for a snapshot the way a replica does.
 
-- Creates a consistent snapshot of all data
-- Works with any Redis deployment (standalone, Sentinel)
-- Doesn't require filesystem access to the Redis server
-- Includes all 16 databases (0-15) in a single backup
+- The snapshot is consistent and holds every logical database the server has, whichever ones the job selected
+- No filesystem access to the Redis server is needed
+- DBackup connects to the one server in **Host** and **Port**. Sentinel and Cluster are not supported yet
+- Over SSH, `redis-cli` writes the snapshot to a temporary file on the SSH server. DBackup fetches it over SFTP, or with `cat` where SFTP is not available, and deletes it afterwards
 
 ## Configuration
 
 ::: info Credential Profiles
-A [Credential Profile](/user-guide/security/credential-profiles) is **optional** for Redis — password-free instances can connect without one. If your Redis requires a password or ACL authentication, create a `USERNAME_PASSWORD` profile in **Settings → Vault → Credentials** first (username is optional for `requirepass`-only setups). SSH mode requires an `SSH_KEY` profile.
+A [Credential Profile](/user-guide/security/credential-profiles) is **optional** for Redis, so a password-free instance connects without one. If your Redis requires a password or an ACL user, create a `USERNAME_PASSWORD` profile in **Vault → Credentials** first. The profile needs a username, so use `default` for a server that only sets `requirepass` (Redis 6 and later). SSH mode requires an `SSH_KEY` profile.
 :::
 
 | Field | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| **Connection Mode** | Direct (TCP) or SSH | `Direct` | ✅ |
+| **How DBackup connects** | **Direct** or **Over SSH** | - | ✅ |
 | **Host** | Redis server hostname or IP | `localhost` | ✅ |
 | **Port** | Redis server port | `6379` | ✅ |
-| **Primary Credential** | `USERNAME_PASSWORD` credential profile (username optional, used for ACL auth; password for `requirepass`) | - | ❌ |
-| **Database** | Database index (0-15) for display purposes | `0` | ❌ |
-| **TLS** | Enable TLS/SSL connection | `false` | ❌ |
-| **Mode** | Connection mode: `standalone` or `sentinel` | `standalone` | ❌ |
-| **Sentinel Master Name** | Master name for Sentinel mode | - | ❌ |
-| **Sentinel Nodes** | Comma-separated Sentinel node addresses | - | ❌ |
-| **Additional Options** | Extra `redis-cli` flags | - | ❌ |
+| **Login** | `USERNAME_PASSWORD` credential profile, the username for ACL auth and the password | - | ❌ |
+| **Redis setup** | Leave it at **Standalone**. **Sentinel** is offered in the form but not supported yet, and DBackup always connects to **Host** and **Port** | Standalone | ❌ |
+| **Database** | Database index `redis-cli` selects with `-n` when it is not 0. The backup holds every database either way | `0` | ❌ |
+| **Extra options** | Shown in the form but ignored. Nothing typed here reaches `redis-cli` | - | ❌ |
+| **TLS** | Connect with `redis-cli --tls` | Off | ❌ |
 
 ### SSH Mode Fields
 
-These fields appear when **Connection Mode** is set to **SSH**:
+These fields appear in the **SSH server** part when **How DBackup connects** is set to **Over SSH**:
 
 | Field | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| **SSH Host** | SSH server hostname or IP | - | ✅ |
-| **SSH Port** | SSH server port | `22` | ❌ |
-| **SSH Credential** | `SSH_KEY` credential profile (username + key or password) | - | ✅ |
-
-## Example Configuration
-
-### Standalone Redis
-
-```
-Host: redis.example.com
-Port: 6379
-Primary Credential: my-redis-password  (USERNAME_PASSWORD profile, password field)
-```
-
-### Redis with ACL (6.0+)
-
-```
-Host: redis.example.com
-Port: 6379
-Primary Credential: my-redis-user  (USERNAME_PASSWORD profile, username + password)
-```
-
-### Redis with TLS
-
-```
-Host: redis.example.com
-Port: 6379
-Primary Credential: my-redis-password  (USERNAME_PASSWORD profile)
-TLS: Enabled
-```
-
-### Redis Sentinel
-
-```
-Mode: sentinel
-Sentinel Master Name: mymaster
-Sentinel Nodes: sentinel1:26379,sentinel2:26379,sentinel3:26379
-Primary Credential: my-redis-password  (USERNAME_PASSWORD profile)
-```
+| **SSH host** | SSH server hostname or IP | - | ✅ |
+| **Port** | SSH server port | `22` | ❌ |
+| **SSH login** | `SSH_KEY` credential profile (username + key or password) | - | ✅ |
 
 ## Backup File Format
 
 A Redis backup is one RDB snapshot, the native Redis format, and it always contains every logical database of the server whichever ones the job selected. It is stored inside a seekable archive as a single entry named `dump`:
 
 - **Archive**: `backup_2026-02-02.tar`, compressed and encrypted per entry as the job configures
-- **Downloaded dump**: `backup_2026-02-02_dump.rdb`, from **Download Dump** in the Storage Explorer
+- **Downloaded dump**: `backup_2026-02-02_dump.rdb`, from **Download...** on the Backups page
 
-Backups written by earlier versions are plain files (`backup_2026-02-02.rdb`, `.rdb.gz` or `.rdb.gz.enc`) and restore through the same wizard.
+Backups written by earlier versions are plain files (`backup_2026-02-02.rdb`, `.rdb.gz` or `.rdb.gz.enc`) and restore through the same guide.
 
-## Restore Limitations
+## Restore
 
-::: warning Important
-Redis cannot restore RDB files remotely via network commands. Restoring a Redis backup requires:
-
-1. **Server access**: You need filesystem access to the Redis server
-2. **Service restart**: Redis must be stopped and restarted to load the new RDB file
-
-DBackup provides a **Restore Wizard** that guides you through the manual restore process with copy-paste commands.
+::: warning Redis reads a dump only while it starts
+Redis cannot load an RDB snapshot over the network. A restore stops Redis on its host, puts the dump into its data folder and starts it again, which replaces everything Redis holds.
 :::
 
-### Restore Process (Manual)
+**Restore** on a Redis backup on the Backups page opens a guide instead of the database step:
 
-1. **Download the backup** from Storage Explorer with **Download Dump**, or **Download Decrypted** for an older backup
-2. **Stop the Redis server**: `redis-cli SHUTDOWN NOSAVE`
-3. **Replace the RDB file**: Copy backup to Redis data directory (usually `/var/lib/redis/dump.rdb`)
-4. **Start Redis**: `systemctl start redis` or `redis-server`
-5. **Verify**: Connect and check your data
+1. **Where does Redis run?** Pick **Docker**, **Docker Compose**, **Linux service** or **Windows service**, then name the container, the compose service or the service and the data folder. Turn off **Redis asks for a password** for an instance without one.
+2. **Make the link.** The commands download the dump with a link that works once and for five minutes. Making it needs the Download permission, and it hands out the plain `dump.rdb`, decrypted and unpacked.
+3. **Run the restore.** **Script** shows one script for the whole restore, **Manual** the same commands one step at a time with the link and every value filled in.
 
-### Using the Restore Wizard
+The script runs on the Redis host, on the Docker host or in the folder of the compose file, pasted into a shell or saved with **Download the script**. It does this, in this order:
 
-When you click "Restore" on a Redis backup in Storage Explorer, DBackup opens a guided wizard that:
+- Asks for the password and passes it to `redis-cli` as `REDISCLI_AUTH`, so it lands in no command and no history.
+- Checks that Redis answers, writes no append only file, keeps its data in the folder you named and reads `dump.rdb`. Otherwise it stops before it downloads or changes anything.
+- Downloads the dump, stops Redis, keeps the old dump as `dump.rdb.before-restore`, puts the new one in place and starts Redis again.
+- Waits up to two minutes for Redis to answer and lists the keys of every database with `INFO keyspace`.
 
-- Provides download commands (wget/curl with authentication)
-- Shows the exact commands for your deployment type
-- Includes commands for both Systemd and Docker deployments
+A container is stopped with `docker stop -t 60` or `docker compose stop -t 60`, which keeps it off even with a restart policy and gives Redis time to save once more. A Linux service is stopped with `systemctl`, and `install` hands the new dump to the `redis` user. A pasted script is read in full before it asks for the password, and a failed check leaves the shell open.
+
+On Windows the commands are PowerShell for Windows PowerShell 5.1 and PowerShell 7, run as an administrator. They stop and start the service with `Stop-Service` and `Start-Service` and expect `redis-cli` 5 or newer on the PATH, which reads the password from `REDISCLI_AUTH`, like the one of Redis for Windows. For another path or CLI, change `$Cli` at the top of the script. A saved script runs with `powershell -ExecutionPolicy Bypass -File restore-<job>.ps1`.
+
+**Manual** pastes one block at a time, and the password gets a block of its own so its prompt never reads the next line. **Download here** in its first step takes the dump on this computer with a link of its own, for a Redis host that cannot reach DBackup. Copy it to the Redis host as `dump.rdb`.
+
+### If Redis writes an append only file
+
+With `appendonly yes` Redis loads its AOF when it starts and never reads `dump.rdb`, so the script stops before it changes anything. The guide lists what to do instead:
+
+1. Keep a copy of the AOF, the folder `appendonlydir` or `appendonly.aof` before Redis 7. It is the only full copy of what Redis holds now.
+2. Set `appendonly no` where Redis gets its settings, like `redis.conf`, the command of the container or the compose file, and restart Redis.
+3. Run the script or the manual steps.
+4. Run `redis-cli CONFIG SET appendonly yes`. Redis writes a new AOF from the restored data.
+5. Set `appendonly yes` again where you changed it, so the AOF stays on after the next restart.
 
 ## Database Selection
 
-Unlike relational databases, Redis uses numbered databases (0-15). When configuring a Redis source:
-
-- **All databases** are always backed up together in the RDB snapshot
-- The "Database" field is for display and connection testing only
-- You cannot selectively backup individual Redis databases
+Redis numbers its databases instead of naming them, 16 unless the server's `databases` setting says otherwise. A job may pick some of them, but the RDB snapshot always holds all of them, so a single Redis database cannot be backed up on its own.
 
 ## Required CLI Tools
 
-The Redis adapter requires `redis-cli` to be installed.
+The Redis adapter requires `redis-cli` 5 or newer to be installed. DBackup hands it the password as `REDISCLI_AUTH` in its environment, never with `-a`, so the password shows in no process list and in no command an SSH server logs. An older `redis-cli` ignores that variable and fails with `NOAUTH`.
 
 ### Direct Mode
 
@@ -177,10 +143,6 @@ apk add redis
 brew install redis
 ```
 
-::: danger Important
-In SSH mode, the `redis-cli` tool must be installed on the remote server. DBackup executes it remotely via SSH and streams the RDB output back.
-:::
-
 ::: tip Host in SSH Mode
 The **Host** field refers to the Redis hostname **as seen from the SSH server**. If Redis runs on the same machine as the SSH server, use `127.0.0.1` or `localhost`.
 :::
@@ -199,18 +161,22 @@ protected-mode no  # Or use password authentication
 
 ### Authentication Failed
 
-For Redis 6+ with ACL:
-- Ensure the user has the `+sync` and `+psync` permissions for RDB downloads
-- Or use the default user with the `requirepass` password
+For an ACL user (Redis 6+), the health check that runs every minute sends `PING` and `INFO server`, and the backup sends `SYNC`. A user with these rights covers both:
 
-### TLS Certificate Errors
+```
+ACL SETUSER dbackup on >secure_password_here +ping +info +sync +psync
+```
 
-If using self-signed certificates, you may need to add `--insecure` to the Additional Options field.
+Add `+select` when **Database** is not 0. Alternatively, use the `default` user with the `requirepass` password.
+
+### TLS Connection Fails
+
+**Solution:** With **TLS** on, `redis-cli` checks the server certificate against the CA certificates trusted on the machine it runs on, and presents no client certificate. **Extra options** are ignored, so `--cacert`, `--insecure` or `--cert` cannot be added. Use a certificate from a CA that machine trusts, and set `tls-auth-clients` to `optional` or `no` on the server.
 
 ### SSH: Binary Not Found
 
 ```
-Required binary not found on remote server. Tried: redis-cli
+None of the following binaries were found on ssh://user@host:22: redis-cli
 ```
 
 **Solution:** Install Redis tools on the remote server:
@@ -228,6 +194,6 @@ apt-get install redis-tools
 
 ## See Also
 
-- [Storage Explorer](/user-guide/features/storage-explorer) - Browse and download backups
+- [Backups](/user-guide/features/backups) - Browse and download backups
 - [Restore Guide](/user-guide/features/restore) - General restore documentation
 - [Encryption](/user-guide/security/encryption) - Encrypting your backups

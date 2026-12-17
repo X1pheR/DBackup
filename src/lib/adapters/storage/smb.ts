@@ -1,10 +1,15 @@
-import { StorageAdapter, StorageSession, FileInfo, DirectoryBrowseEntry, SnapshotHandle } from "@/lib/core/interfaces";
+import { StorageAdapter, StorageSession, FileInfo, DirectoryBrowseEntry, SnapshotHandle, StorageReadOptions, UploadOptions } from "@/lib/core/interfaces";
 import { probeSnapshotSupport, createShadowCopy, releaseShadowCopy, findOrphanedShadowCopies } from "./smb-vss";
 import { SMBSchema } from "@/lib/adapters/definitions";
+import { isSmbAddress, isSmbCommandSafe, SMB_ADDRESS_HINT, SMB_LOGIN_HINT, smbCommandRefusal, smbLoginHasPercent, smbResolveOptions } from "@/lib/adapters/smb-address";
 import SambaClient from "samba-client";
 import path from "path";
 import fs from "fs/promises";
-import os from "os";
+import { withPrivateTempDir, writeNewFile } from "@/lib/private-temp-dir";
+import { runSmbclient } from "./smb-run";
+import { smbAddressOptions } from "./smb-pin";
+import { assertReadSize, FileTooLargeError, isFileTooLarge, readLimitOf, textOf } from "@/lib/adapters/storage/common/read-limit";
+import { createListingGuard, ListingTooLargeError } from "@/lib/adapters/storage/common/listing-limits";
 import { LogLevel, LogType } from "@/lib/core/logs";
 import { logger } from "@/lib/logging/logger";
 import { wrapError } from "@/lib/logging/errors";
@@ -20,6 +25,24 @@ function sanitizeSmbError(error: unknown, password?: string): Error {
     return out;
 }
 
+/**
+ * What smbclient prints when the folder of a `dir` is not there: OBJECT_NAME_NOT_FOUND for a
+ * missing last folder, OBJECT_PATH_NOT_FOUND for a missing folder above it, and NO_SUCH_FILE
+ * when the pattern matches nothing. Each starts a line of the output, followed by "listing".
+ */
+const SMB_NOT_FOUND = /^NT_STATUS_(?:OBJECT_NAME_NOT_FOUND|OBJECT_PATH_NOT_FOUND|NO_SUCH_FILE)\b/m;
+
+/**
+ * Whether smbclient failed because the folder it listed does not exist. Read from what
+ * smbclient printed, never from the message, which also holds the command and the path in it.
+ * A refused login, a missing share or an unreachable server prints other codes.
+ */
+function isSmbNotFound(error: unknown): boolean {
+    const output = error as { all?: unknown; stdout?: unknown; stderr?: unknown } | null;
+    return [output?.all, output?.stdout, output?.stderr]
+        .some((text) => typeof text === "string" && SMB_NOT_FOUND.test(text));
+}
+
 interface SMBConfig {
     address: string;
     username: string;
@@ -29,74 +52,150 @@ interface SMBConfig {
     pathPrefix?: string;
 }
 
+/** An entry of a folder as samba-client reads it from the output of `dir`. */
+interface SmbListItem {
+    name: string;
+    type: string;
+    size: number;
+    modifyTime: Date;
+}
+
 /**
- * Creates a SambaClient instance with the given config.
- * The `directory` option is set to pathPrefix if provided.
+ * The commands of samba-client this adapter runs. Every path that goes into the command line of
+ * smbclient is checked first, see `smbCommandRefusal`, so no name of a share, an archive, a job or
+ * a template ever runs a second command.
  */
-function createClient(config: SMBConfig, directory?: string): SambaClient {
-    return new SambaClient({
-        address: config.address,
+interface SmbClient {
+    sendFile(localPath: string, remotePath: string): Promise<unknown>;
+    getFile(remotePath: string, localPath: string): Promise<unknown>;
+    deleteFile(remotePath: string): Promise<unknown>;
+    mkdir(remotePath: string, cwd: string): Promise<unknown>;
+    list(remotePath: string): Promise<SmbListItem[]>;
+    listDirectory(remotePath: string): Promise<SmbListItem[]>;
+}
+
+/** Refuses a path smbclient would read as part of its command, see `smbCommandRefusal`. */
+function assertCommandSafe(value: string): void {
+    const refusal = smbCommandRefusal(value);
+    if (refusal) throw new Error(refusal);
+}
+
+/** The argv of samba-client without its `--password <secret>` pair, see `smb-run.ts`. */
+export function withoutPasswordArgs(args: readonly string[]): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--password") {
+            i++;
+            continue;
+        }
+        out.push(args[i]);
+    }
+    return out;
+}
+
+/**
+ * samba-client with the resolve options of the config on every smbclient call, `SMB_RESOLVE_OPTIONS`
+ * for a tenant that blocks the local network, so smbclient finds the server only where the local
+ * network check of that tenant looked, see `smbResolveOptions`, and with the password in the
+ * environment of smbclient instead of its argv, where anyone on the machine reads it, see
+ * `smb-run.ts`. samba-client still gets the password, so it leaves out `-N`, which would set an
+ * empty one over it.
+ */
+class ResolvingSambaClient extends SambaClient {
+    private readonly secret: string | undefined;
+    private readonly signal: AbortSignal | undefined;
+    private readonly resolveOptions: readonly string[];
+    private readonly addressOptions: () => Promise<string[]>;
+
+    constructor(options: ConstructorParameters<typeof SambaClient>[0], resolveOptions: readonly string[], signal?: AbortSignal, addressOptions: () => Promise<string[]> = async () => []) {
+        super(options);
+        this.secret = options.password;
+        this.signal = signal;
+        this.resolveOptions = resolveOptions;
+        this.addressOptions = addressOptions;
+    }
+
+    getSmbClientArgs(smbCommand: string, smbCommandArgs: string | string[]): string[] {
+        const base = (SambaClient.prototype as unknown as { getSmbClientArgs(command: string, args: string | string[]): string[] }).getSmbClientArgs;
+        return [...withoutPasswordArgs(base.call(this, smbCommand, smbCommandArgs)), ...this.resolveOptions];
+    }
+
+    // An instance member, since samba-client declares it as one. Every command of samba-client runs through it.
+    // The checked address of the server goes along on every call, see `smbAddressOptions`.
+    execute = async (smbCommand: string, smbCommandArgs: string | string[], workingDir?: string): Promise<string> =>
+        runSmbclient([...this.getSmbClientArgs(smbCommand, smbCommandArgs), ...await this.addressOptions()], { cwd: workingDir, password: this.secret, signal: this.signal });
+}
+
+/**
+ * Creates a client for the share. samba-client quotes each path without escaping it and hands
+ * smbclient one command line, so each path is checked here before any command is built: the
+ * remote path, and of the local file the part samba-client puts into the command.
+ */
+function createClient(config: SMBConfig, signal?: AbortSignal): SmbClient {
+    // smbclient takes the address as an argument of its own, so one of another form could reach
+    // it as an option or dial another host than the local network check saw, see `smb-address.ts`.
+    if (!isSmbAddress(config.address)) throw new Error(`The share address does not read. ${SMB_ADDRESS_HINT}`);
+    // samba-client passes the user as `-U <user>`, and smbclient reads a `%` there as the start of a
+    // password that wins over `PASSWD`, see `smbLoginHasPercent`. Checked here as well as on save,
+    // since a config or a credential profile may predate that check.
+    if (smbLoginHasPercent(config.username) || smbLoginHasPercent(config.domain)) throw new Error(SMB_LOGIN_HINT);
+    const client = new ResolvingSambaClient({
+        address: config.address.trim(),
         username: config.username || "guest",
         password: config.password,
         domain: config.domain,
         maxProtocol: config.maxProtocol || "SMB3",
-        ...(directory ? { directory } : {}),
-    });
+    }, smbResolveOptions(config), signal, () => smbAddressOptions(config));
+    return {
+        async sendFile(localPath, remotePath) {
+            // samba-client runs `put` from the folder of the file with its name alone.
+            assertCommandSafe(path.basename(localPath));
+            assertCommandSafe(remotePath);
+            return client.sendFile(localPath, remotePath);
+        },
+        async getFile(remotePath, localPath) {
+            assertCommandSafe(remotePath);
+            assertCommandSafe(localPath);
+            return client.getFile(remotePath, localPath);
+        },
+        async deleteFile(remotePath) {
+            assertCommandSafe(remotePath);
+            return client.deleteFile(remotePath);
+        },
+        async mkdir(remotePath, cwd) {
+            assertCommandSafe(remotePath);
+            return client.mkdir(remotePath, cwd);
+        },
+        async list(remotePath) {
+            assertCommandSafe(remotePath);
+            return client.list(remotePath);
+        },
+        async listDirectory(remotePath) {
+            assertCommandSafe(remotePath);
+            const raw = await client.dir(remotePath);
+            return parseRawSmbDirectory(typeof raw === "string" ? raw : raw.toString("utf8"));
+        },
+    };
 }
 
 /**
- * Normalize one SMB path fragment without allowing it to escape the configured
- * destination root. DBackup-generated storage paths are always relative.
- */
-function normalizeRelativeSmbPath(value: string, label: string): string {
-    const normalized = value.replace(/\\/g, "/");
-    if (normalized.startsWith("/")) {
-        throw new Error(`${label} must be relative to the configured SMB destination root`);
-    }
-
-    const parts = normalized.split("/").filter((part) => part !== "" && part !== ".");
-    if (parts.some((part) => part === "..")) {
-        throw new Error(`${label} must stay within the configured SMB destination root`);
-    }
-    return parts.join("/");
-}
-
-/**
- * Joins pathPrefix with a destination-relative path while preserving the
- * configured destination root as the containment boundary.
+ * Joins the pathPrefix with a relative path using forward slashes. A folder setting or a path that
+ * smbclient would read as part of its command is refused, see `smbCommandRefusal`.
  */
 function resolvePath(config: SMBConfig, relativePath: string): string {
-    const prefix = normalizeRelativeSmbPath(config.pathPrefix ?? "", "SMB pathPrefix");
-    const relative = normalizeRelativeSmbPath(relativePath, "SMB relative path");
-    return prefix ? (relative ? `${prefix}/${relative}` : prefix) : relative;
-}
-
-async function mkdirChecked(client: SambaClient, dir: string): Promise<void> {
-    let output: unknown;
-    try {
-        output = await client.mkdir(dir, "/");
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        const statuses = message.match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
-        if (statuses.length > 0 && statuses.every(status => status === "NT_STATUS_OBJECT_NAME_COLLISION")) return;
-        throw new Error(`Failed to create SMB directory '${dir}': ${message}`);
+    if (config.pathPrefix) assertCommandSafe(config.pathPrefix);
+    assertCommandSafe(relativePath);
+    if (config.pathPrefix) {
+        return config.pathPrefix.replace(/\\/g, "/") + "/" + relativePath.replace(/\\/g, "/");
     }
-    const statuses = String(output ?? "").match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
-    const failure = statuses.find(status => status !== "NT_STATUS_OBJECT_NAME_COLLISION");
-    if (failure) throw new Error(`Failed to create SMB directory '${dir}': ${failure}`);
+    return relativePath.replace(/\\/g, "/");
 }
 
-type SambaListEntry = { name: string; type: string; size: number; modifyTime: Date };
-
-/**
- * samba-client 7.2.0 assumes at least six spaces between a filename and its
- * DOS attributes. smbclient stops padding once a filename exceeds the display
- * column, so long DBackup archive names can disappear from list(). Parse the
- * same output with a right-hand shape that accepts one or more separators.
- */
-function parseRawSmbDirectory(raw: string): SambaListEntry[] {
-    const entries: SambaListEntry[] = [];
-    const row = /^\s*(.+?)\s+([A-Za-z0-9]+)\s+(\d+)\s{2,}(.+?)\s*$/;
+/** Parse the right-hand metadata without confusing filename words with attributes. */
+function parseRawSmbDirectory(raw: string): SmbListItem[] {
+    const entries: SmbListItem[] = [];
+    // Require smbclient row indentation, so an unindented continuation is not an entry.
+    const row = /^ {2}(.+?)\s+([A-Za-z]+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s*$/;
     for (const line of raw.split(/\r?\n/)) {
         const match = line.match(row);
         if (!match) continue;
@@ -110,36 +209,64 @@ function parseRawSmbDirectory(raw: string): SambaListEntry[] {
     return entries;
 }
 
+
+/** Read each directory once for both recursive inventory and directory browsing. */
+function listDirectory(client: SmbClient, directory: string): Promise<SmbListItem[]> {
+    return client.listDirectory(directory ? directory + "/*" : "*");
+}
+
 /**
- * Ensures every missing parent below the configured destination root exists.
- * The configured pathPrefix itself is treated as the pre-existing root and is
- * never created or traversed above.
+ * Whether a name of a listing is one name of one folder. The server answers `dir` with whatever it
+ * likes, and a name with a `/` or `\`, or of dots alone like `..`, would make the walk read another
+ * folder than the one it lists and the collection name a file outside the folder of the source.
  */
-async function ensureDir(
-    client: SambaClient,
-    config: SMBConfig,
-    remotePath: string,
-    dirCache: Set<string>
-): Promise<void> {
-    const root = normalizeRelativeSmbPath(config.pathPrefix ?? "", "SMB pathPrefix");
-    const dir = path.posix.dirname(remotePath);
-    if (!dir || dir === "." || dir === "/") return;
+function plainEntryName(name: string): boolean {
+    return name !== "" && !/[\\/]/.test(name) && !/^\.+$/.test(name);
+}
 
-    if (root && dir !== root && !dir.startsWith(root + "/")) {
-        throw new Error(`SMB destination parent escapes configured root: ${dir}`);
+/**
+ * Whether an entry of a listing can be read further. A name with a semicolon, a double quote or a
+ * control character, which Windows allows for a semicolon, would break the command of every later
+ * read, and a name that is no plain name of the folder (`plainEntryName`) would lead elsewhere, so
+ * the entry is left out and named in the log.
+ */
+function readableEntry(config: SMBConfig, folder: string, name: string): boolean {
+    if (isSmbCommandSafe(name) && plainEntryName(name)) return true;
+    log.warn("Skipped an SMB entry whose name smbclient cannot take in a command or that is no plain name", { address: config.address, folder, name: JSON.stringify(name) });
+    return false;
+}
+
+/**
+ * smbclient can report an NT_STATUS error while exiting successfully.
+ * Only the existing-directory collision is safe to ignore.
+ */
+async function mkdirChecked(client: SmbClient, dir: string): Promise<void> {
+    let output: unknown;
+    try {
+        output = await client.mkdir(dir, "/");
+    } catch (error: unknown) {
+        const statuses = (error instanceof Error ? error.message : String(error)).match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
+        if (statuses.length > 0 && statuses.every(status => status === "NT_STATUS_OBJECT_NAME_COLLISION")) return;
+        throw error;
     }
+    const statuses = String(output ?? "").match(/NT_STATUS_[A-Z0-9_]+/g) ?? [];
+    const failure = statuses.find(status => status !== "NT_STATUS_OBJECT_NAME_COLLISION");
+    if (failure) throw new Error(`Cannot create SMB folder '${dir}': ${failure}`);
+}
 
-    const relativeDir = root
-        ? (dir === root ? "" : dir.slice(root.length + 1))
-        : dir;
-    if (!relativeDir) return;
-
-    let current = root;
-    for (const segment of relativeDir.split("/").filter(Boolean)) {
-        current = current ? `${current}/${segment}` : segment;
-        if (dirCache.has(current)) continue;
-        await mkdirChecked(client, current);
-        dirCache.add(current);
+/**
+ * Creates every folder of a remote path below the folder setting, one after the other, since
+ * smbclient creates no missing parents: a first backup to `tenants/<id>/<job>/` needs three. A
+ * folder that exists already answers with a collision, which is ignored. Other creation
+ * errors abort the upload before put. `made` keeps confirmed folders made in this session.
+ */
+async function ensureDir(client: SmbClient, config: SMBConfig, remotePath: string, made: Set<string>): Promise<void> {
+    const parts = path.posix.dirname(remotePath.replace(/\\/g, "/")).split("/").filter((part) => part !== "" && part !== ".");
+    for (let depth = 1; depth <= parts.length; depth++) {
+        const dir = resolvePath(config, parts.slice(0, depth).join("/"));
+        if (made.has(dir)) continue;
+        await mkdirChecked(client, dir);
+        made.add(dir);
     }
 }
 
@@ -154,7 +281,7 @@ async function ensureDir(
  * to a different SMB library.
  */
 async function performSmbUpload(
-    client: SambaClient,
+    client: SmbClient,
     config: SMBConfig,
     localPath: string,
     remotePath: string,
@@ -164,11 +291,7 @@ async function performSmbUpload(
 ): Promise<boolean> {
     try {
         const destination = resolvePath(config, remotePath);
-        const dir = path.posix.dirname(destination);
-
-        if (!dirCache.has(dir)) {
-            await ensureDir(client, config, destination, dirCache);
-        }
+        await ensureDir(client, config, remotePath, dirCache);
 
         if (onLog) onLog(`Starting SMB upload to: ${destination}`, "info", "storage");
 
@@ -185,6 +308,61 @@ async function performSmbUpload(
     }
 }
 
+/** How often a read checks how far smbclient got, see `readCappedBytes`. */
+const SMB_READ_WATCH_MS = 100;
+
+/**
+ * The bytes of a file, at most the limit of the read, see `read-limit.ts`. smbclient writes only
+ * into a file and cannot stop at a size, so the file is watched while it grows and smbclient is
+ * killed once it passes the limit. Null when the file is not there.
+ */
+async function readCappedBytes(config: SMBConfig, remotePath: string, options?: StorageReadOptions): Promise<Buffer | null> {
+    const limit = readLimitOf(options);
+    try {
+        return await withPrivateTempDir("smb-read-", async (dir) => {
+            const tmpPath = path.join(dir, "read");
+            const controller = new AbortController();
+            let tooLarge = false;
+            const check = async () => {
+                try {
+                    if ((await fs.stat(tmpPath)).size > limit && !controller.signal.aborted) {
+                        tooLarge = true;
+                        controller.abort();
+                    }
+                } catch { /* not written yet */ }
+            };
+            const watch = setInterval(() => void check(), SMB_READ_WATCH_MS);
+            try {
+                const client = createClient(config, controller.signal);
+                await client.getFile(resolvePath(config, remotePath), tmpPath);
+            } catch (error) {
+                if (tooLarge) throw new FileTooLargeError(limit);
+                throw error;
+            } finally {
+                clearInterval(watch);
+            }
+            const handle = await fs.open(tmpPath, "r");
+            try {
+                assertReadSize((await handle.stat()).size, limit);
+                return await handle.readFile();
+            } finally {
+                await handle.close();
+            }
+        });
+    } catch (error) {
+        if (isFileTooLarge(error)) throw error;
+        // Quietly fail if file not found (expected for missing .meta.json)
+        return null;
+    }
+}
+
+/**
+ * `UploadOptions.restoreRelativePath` of a write of a restore is taken and not acted on: smbclient
+ * lists a symbolic link of the server as the folder or file it points at, so nothing here can tell
+ * one from a plain folder. Whether a link below the folder of the restore is followed is decided
+ * by the server alone. Samba follows none that leaves the share unless `wide links` is on, and
+ * Windows resolves no link of the server for a client by default.
+ */
 export const SMBAdapter: StorageAdapter = {
     id: "smb",
     type: "storage",
@@ -197,13 +375,13 @@ export const SMBAdapter: StorageAdapter = {
         if (onLog) onLog(`Connecting to SMB share ${config.address}`, "info", "storage");
         const dirCache = new Set<string>();
         return {
-            upload: (localPath, remotePath, onProgress, uploadLog) =>
+            upload: (localPath, remotePath, onProgress, uploadLog, _options?: UploadOptions) =>
                 performSmbUpload(client, config, localPath, remotePath, onProgress, uploadLog ?? onLog, dirCache),
             close: async () => { },
         };
     },
 
-    async upload(config: SMBConfig, localPath: string, remotePath: string, onProgress?: (percent: number) => void, onLog?: (msg: string, level?: LogLevel, type?: LogType, details?: string) => void): Promise<boolean> {
+    async upload(config: SMBConfig, localPath: string, remotePath: string, onProgress?: (percent: number) => void, onLog?: (msg: string, level?: LogLevel, type?: LogType, details?: string) => void, _options?: UploadOptions): Promise<boolean> {
         const client = createClient(config);
         if (onLog) onLog(`Connecting to SMB share ${config.address}`, "info", "storage");
         return performSmbUpload(client, config, localPath, remotePath, onProgress, onLog, new Set());
@@ -226,22 +404,11 @@ export const SMBAdapter: StorageAdapter = {
         }
     },
 
-    async read(config: SMBConfig, remotePath: string): Promise<string | null> {
-        const tmpPath = path.join(os.tmpdir(), `smb-read-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-        try {
-            const client = createClient(config);
-            const source = resolvePath(config, remotePath);
-
-            await client.getFile(source, tmpPath);
-            const content = await fs.readFile(tmpPath, "utf-8");
-            return content;
-        } catch {
-            // Quietly fail if file not found (expected for missing .meta.json)
-            return null;
-        } finally {
-            await fs.unlink(tmpPath).catch(() => {});
-        }
+    async read(config: SMBConfig, remotePath: string, options?: StorageReadOptions): Promise<string | null> {
+        return textOf(await readCappedBytes(config, remotePath, options));
     },
+
+    readBytes: readCappedBytes,
 
     async browseDirectories(config: SMBConfig, subPath: string = ""): Promise<DirectoryBrowseEntry[]> {
         try {
@@ -255,14 +422,15 @@ export const SMBAdapter: StorageAdapter = {
 
             // smbclient's "dir" needs a glob: "folder/*" lists the folder's contents,
             // while "folder" alone would only match the entry itself.
-            const items = await client.list(base ? base + "/*" : "*");
+            const items = await listDirectory(client, base);
 
             return items
                 // The attribute string carries "D" for a directory, alongside flags like
                 // "A" (archive) or "H" (hidden), so it is tested rather than compared.
-                .filter((item: { name: string; type: string }) =>
-                    item.type.includes("D") && item.name !== "." && item.name !== "..")
-                .map((item: { name: string }) => ({
+                .filter((item) =>
+                    item.type.includes("D") && item.name !== "." && item.name !== ".."
+                    && readableEntry(config, base, item.name))
+                .map((item) => ({
                     name: item.name,
                     path: subPath ? `${subPath}/${item.name}` : item.name,
                 }));
@@ -275,7 +443,6 @@ export const SMBAdapter: StorageAdapter = {
 
     async list(config: SMBConfig, dir: string = ""): Promise<FileInfo[]> {
         try {
-
             const normalize = (p: string) => p.replace(/\\/g, "/");
 
             const prefix = config.pathPrefix ? normalize(config.pathPrefix) : "";
@@ -284,44 +451,40 @@ export const SMBAdapter: StorageAdapter = {
                 : (dir || "");
 
             const files: FileInfo[] = [];
+            // The share may belong to a customer. Every entry, a folder too, passes the guard as it
+            // arrives, so a tree of any size, or a loop of folders on the server that the names
+            // alone cannot show, ends the walk there, see `listing-limits.ts`.
+            const guard = createListingGuard();
 
             const walk = async (currentDir: string) => {
-                let items: Array<{ name: string; type: string; size: number; modifyTime: Date }>;
+                let items: SmbListItem[];
                 try {
-                    // smbclient's "dir" command requires a glob pattern to list directory contents.
-                    // "dir folder" matches the entry itself, "dir folder/*" lists its contents.
-                    // For root listing (empty currentDir), "*" lists everything in the share root.
-                    // Use the SMB client's -D directory option to scope the listing.
-                    // The library already quotes the dir() pattern; including the whole
-                    // parent path in that pattern can misparse directories with spaces.
-                    const client = createClient(config, currentDir);
-                    items = await client.list("*");
-                    // The library may return dot entries and short sidecars while dropping
-                    // long archive filenames. Merge raw rows even for non-empty listings.
-                    const raw = await client.dir("*");
-                    const rawText = typeof raw === "string" ? raw : raw.toString("utf8");
-                    const recovered = parseRawSmbDirectory(rawText);
-                    if (recovered.length > 0) {
-                        const merged = new Map(items.map((item) => [item.name, item]));
-                        for (const item of recovered) merged.set(item.name, item);
-                        items = Array.from(merged.values());
-                    }
+                    const client = createClient(config);
+                    items = await listDirectory(client, currentDir);
                 } catch (error: unknown) {
-                    // Upstream intentionally tolerates inaccessible child folders.
-                    // Keep root failures fatal; a partial child inventory cannot trigger
-                    // deletion of files that were never enumerated.
-                    if (currentDir !== startDir) return;
-                    const safe = sanitizeSmbError(error, config.password);
-                    throw new Error(`SMB list failed at '${currentDir || "."}': ${safe.message}`, { cause: safe });
+                    if (currentDir === startDir) {
+                        // A subfolder nothing was written to yet is not there. It lists as empty,
+                        // like on the other destinations.
+                        if (dir !== "" && isSmbNotFound(error)) return;
+                        // Any other failure, and every failure of the root, means the share is
+                        // unreachable or inaccessible. Propagate to trigger the DB fallback in the stats cache.
+                        throw sanitizeSmbError(error, config.password);
+                    }
+                    // Sub-directory listing failure (e.g. permission denied on one folder): skip silently.
+                    return;
                 }
 
                 for (const item of items) {
                     // Skip . and .. entries
                     if (item.name === "." || item.name === "..") continue;
+                    // A name no later command can carry, or one with a separator or of dots alone,
+                    // is named in the log and left out.
+                    if (!readableEntry(config, currentDir, item.name)) continue;
 
                     const fullPath = currentDir
                         ? normalize(currentDir) + "/" + item.name
                         : item.name;
+                    guard.add(fullPath);
 
                     if (item.type.includes("D")) {
                         await walk(fullPath);
@@ -346,6 +509,10 @@ export const SMBAdapter: StorageAdapter = {
             await walk(startDir);
             return files;
         } catch (error: unknown) {
+            if (error instanceof ListingTooLargeError) {
+                log.error("SMB list failed", { address: config.address, dir }, wrapError(error));
+                throw error;
+            }
             const safe = sanitizeSmbError(error, config.password);
             log.error("SMB list failed", { address: config.address, dir }, wrapError(safe));
             throw safe;
@@ -381,20 +548,24 @@ export const SMBAdapter: StorageAdapter = {
     async test(config: SMBConfig): Promise<{ success: boolean; message: string }> {
         const ts = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
         const testFileName = `.dbackup/test/connection-test-smb-${ts}`;
-        const tmpPath = path.join(os.tmpdir(), `connection-test-smb-${ts}`);
+        if (!isSmbAddress(config.address)) return { success: false, message: `The share address does not read. ${SMB_ADDRESS_HINT}` };
+        if (smbLoginHasPercent(config.username) || smbLoginHasPercent(config.domain)) return { success: false, message: SMB_LOGIN_HINT };
+        const prefixRefusal = config.pathPrefix ? smbCommandRefusal(config.pathPrefix) : null;
+        if (prefixRefusal) return { success: false, message: prefixRefusal };
         const client = createClient(config);
         const destination = resolvePath(config, testFileName);
 
         try {
-            // Ensure test subfolder exists (two-step: samba-client does not handle nested mkdir)
-            await client.mkdir(resolvePath(config, '.dbackup'), '/').catch(() => {});
-            await client.mkdir(resolvePath(config, '.dbackup/test'), '/').catch(() => {});
+            await ensureDir(client, config, testFileName, new Set<string>());
 
-            // Create a temp file to upload
-            await fs.writeFile(tmpPath, "Connection Test");
+            await withPrivateTempDir("smb-test-", async (dir) => {
+                // A file of a folder of its own, see `withPrivateTempDir`.
+                const tmpPath = path.join(dir, `connection-test-smb-${ts}`);
+                await writeNewFile(tmpPath, "Connection Test");
 
-            // 1. Write Test
-            await client.sendFile(tmpPath, destination);
+                // 1. Write Test
+                await client.sendFile(tmpPath, destination);
+            });
 
             // 2. Delete Test
             await client.deleteFile(destination);
@@ -405,7 +576,6 @@ export const SMBAdapter: StorageAdapter = {
             return { success: false, message: `SMB Connection failed: ${safe.message}` };
         } finally {
             await client.deleteFile(destination).catch(() => {});
-            await fs.unlink(tmpPath).catch(() => {});
         }
     },
 

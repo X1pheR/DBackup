@@ -40,8 +40,15 @@ export function describeBackupFromMetadata(
         }
     }
 
+    const names = Array.isArray(sidecar.databases) ? sidecar.databases : sidecar.databases?.names;
+
     return {
+        ...(sidecar.jobId ? { jobId: sidecar.jobId } : {}),
         jobName: sidecar.jobName || (isConfigBackup ? "Config Backup" : undefined),
+        ...(sidecar.timestamp ? { createdAt: sidecar.timestamp } : {}),
+        ...(typeof sidecar.dumpsStartedAt === 'string' ? { dumpsStartedAt: sidecar.dumpsStartedAt } : {}),
+        ...(names && names.length > 0 ? { databases: names } : {}),
+        ...(sidecar.sourceId ? { sourceId: sidecar.sourceId } : {}),
         sourceName: sidecar.sourceName || (isConfigBackup ? "System" : undefined),
         sourceType: sidecar.sourceType || (isConfigBackup ? "SYSTEM" : undefined),
         engineVersion: sidecar.engineVersion,
@@ -59,6 +66,7 @@ export function describeBackupFromMetadata(
         // did not exist yet.
         backupType: sidecar.backupType ?? sidecar.chain?.type ?? 'full',
         ...(sidecar.combined ? { combined: sidecar.combined } : {}),
+        ...(Array.isArray(sidecar.onlyDatabases) && sidecar.onlyDatabases.length > 0 ? { onlyDatabases: sidecar.onlyDatabases } : {}),
         ...(sidecar.chain ? { chain: sidecar.chain } : {}),
         ...(typeof sidecar.logicalSize === 'number' ? { logicalSize: sidecar.logicalSize } : {}),
         verification: sidecar.verification ? {

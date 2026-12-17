@@ -14,6 +14,8 @@ import {
     downloadDirectoryGeneric,
     toRelativePath,
 } from "@/lib/adapters/storage/common/download-directory";
+import { resolveExcludePatterns } from "@/lib/exclude-groups";
+import { DownloadedFileError } from "@/lib/adapters/storage/common/downloaded-file";
 import { matchesAnyExcludePattern } from "@/lib/exclude-patterns";
 import type { StorageAdapter, FileInfo } from "@/lib/core/interfaces";
 
@@ -58,6 +60,13 @@ describe("matchesAnyExcludePattern", () => {
         expect(matchesAnyExcludePattern(".git/HEAD", [".git/**"])).toBe(true);
     });
 
+    it("matches a pattern starting with **/ at any depth, the top included", () => {
+        expect(matchesAnyExcludePattern("node_modules/pkg/index.js", ["**/node_modules/**"])).toBe(true);
+        expect(matchesAnyExcludePattern("apps/web/node_modules/pkg/index.js", ["**/node_modules/**"])).toBe(true);
+        expect(matchesAnyExcludePattern("apps/web/.git/objects/ab/cdef", ["**/.git/**"])).toBe(true);
+        expect(matchesAnyExcludePattern("apps/web/src/node_modules_helper.js", ["**/node_modules/**"])).toBe(false);
+    });
+
     it("ignores blank patterns", () => {
         expect(matchesAnyExcludePattern("foo.txt", ["   "])).toBe(false);
     });
@@ -98,6 +107,20 @@ describe("downloadDirectoryGeneric", () => {
         expect(adapter.download).toHaveBeenCalledTimes(2);
     });
 
+    it("leaves out and names a file that arrived as a link, and collects the rest", async () => {
+        // What the check of the registry throws for a download that left no regular file.
+        const files = [makeFile("Job/a.txt", 100), makeFile("Job/shadow", 10)];
+        const adapter = makeAdapter(files, async (_config, remotePath) => {
+            if (remotePath.endsWith("shadow")) throw new DownloadedFileError("mock", "Job/shadow arrived as a symbolic link, not as a regular file, so it was not read");
+            return true;
+        });
+
+        const result = await downloadDirectoryGeneric(adapter, {}, "Job", "/local/job");
+
+        expect(result.entries.map((e) => e.relativePath)).toEqual(["a.txt"]);
+        expect(result.failures).toEqual([{ path: "shadow", error: expect.stringContaining("symbolic link") }]);
+    });
+
     it("skips files matching exclude patterns", async () => {
         const files = [makeFile("Job/keep.txt", 100), makeFile("Job/cache.tmp", 50)];
         const adapter = makeAdapter(files);
@@ -130,6 +153,21 @@ describe("downloadDirectoryGeneric", () => {
         // The per-pattern breakdown rides along as details, which the log viewer expands.
         expect(summary![3]).toContain("node_modules/**");
         expect(summary![3]).toContain("*.tmp");
+    });
+
+    it("leaves out a nested node_modules and .git when a preset follows the groups of DBackup", async () => {
+        const files = [
+            makeFile("Job/app/src/index.ts", 100),
+            makeFile("Job/app/node_modules/react/index.js", 500),
+            makeFile("Job/libs/ui/node_modules/.bin/tsc", 50),
+            makeFile("Job/libs/ui/.git/HEAD", 20),
+        ];
+        const adapter = makeAdapter(files);
+
+        const result = await downloadDirectoryGeneric(adapter, {}, "Job", "/local/job", resolveExcludePatterns({ groups: ["dev", "vcs"] }));
+
+        expect(result.entries.map((e) => e.relativePath)).toEqual(["app/src/index.ts"]);
+        expect(adapter.download).toHaveBeenCalledTimes(1);
     });
 
     it("says nothing about exclusions when no file was excluded", async () => {
@@ -481,6 +519,26 @@ describe("symbolic links during collection", () => {
 
         expect(shouldDownload).not.toHaveBeenCalled();
         expect(result.entries[0].linkTarget).toBe("../archive/cert1.pem");
+    });
+
+    it("refuses listed names that leave the collection folder, for links and unchanged files too", async () => {
+        // An S3 key or a WebDAV href is whatever the server sends.
+        const adapter = makeAdapter([
+            makeFile("Job/ok.txt", 10),
+            makeFile("Job/../../app/data/dbackup.db", 10),
+            makeLink("Job/../outside-link", "x"),
+            makeFile("Job/kept/../../../carried.txt", 10),
+        ]);
+        const shouldDownload = vi.fn().mockReturnValue(false);
+
+        const result = await downloadDirectoryGeneric(
+            adapter, {}, "Job", "/local/job", undefined, undefined, undefined, { shouldDownload }
+        );
+
+        expect(result.entries.map((e) => e.relativePath)).toEqual(["ok.txt"]);
+        expect(result.failures.map((f) => f.path)).toEqual(["../../app/data/dbackup.db", "../outside-link", "kept/../../../carried.txt"]);
+        expect(shouldDownload).toHaveBeenCalledTimes(1);
+        expect(adapter.download).not.toHaveBeenCalled();
     });
 
     it("still applies exclude patterns to links", async () => {

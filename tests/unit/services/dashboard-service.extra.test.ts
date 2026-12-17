@@ -44,6 +44,7 @@ import {
   refreshStorageStatsCache,
 } from "@/services/dashboard-service";
 import { registry } from "@/lib/core/registry";
+import { HOME_TENANT_ID } from "@/lib/tenant/home";
 
 // ---------------------------------------------------------------------------
 // getCalendarDataForYear - full year iteration
@@ -199,7 +200,7 @@ describe("getLatestJobs - metadata edge cases", () => {
     expect(result[0].jobName).toBe("Fallback Job");
     expect(result[0].sourceName).toBe("Postgres");
     expect(result[0].sourceType).toBe("postgres");
-    expect(result[0].databaseName).toBeNull();
+    expect(result[0].sub).toBe("Backup");
   });
 
   it("does not crash when metadata is an empty string", async () => {
@@ -256,7 +257,7 @@ describe("getLatestJobs - metadata edge cases", () => {
     // Empty strings are falsy - the service uses `if (meta.jobName)` so no override
     expect(result[0].jobName).toBe("Real Job");
     expect(result[0].sourceName).toBe("Real Source");
-    expect(result[0].databaseName).toBeNull(); // empty array, no join
+    expect(result[0].sub).toBe("Backup"); // empty array, no join
   });
 });
 
@@ -269,6 +270,9 @@ describe("getStorageVolume - cache miss behavior", () => {
     prismaMock.$transaction.mockResolvedValue([]);
     prismaMock.storageSnapshot.createMany.mockResolvedValue({ count: 0 } as any);
     prismaMock.storageSnapshot.deleteMany.mockResolvedValue({ count: 0 } as any);
+    // No destination is shared with customers, and none was measured for a customer before.
+    prismaMock.connectionShare.findMany.mockResolvedValue([]);
+    prismaMock.storageSnapshot.findMany.mockResolvedValue([]);
   });
 
   it("calls refreshStorageStatsCache when no cache entry is present", async () => {
@@ -292,7 +296,7 @@ describe("getStorageVolume - cache miss behavior", () => {
 
     prismaMock.systemSetting.findUnique.mockResolvedValue(null);
     prismaMock.adapterConfig.findMany.mockResolvedValue([
-      { id: "cfg-live", name: "Live S3", adapterId: "s3", type: "storage", config: "{}" } as any,
+      { id: "cfg-live", name: "Live S3", adapterId: "s3", type: "storage", config: "{}", tenantId: HOME_TENANT_ID } as any,
     ]);
 
     const result = await getStorageVolume();
@@ -302,25 +306,25 @@ describe("getStorageVolume - cache miss behavior", () => {
     expect(result[0].count).toBe(1);
   });
 
-  it("falls back to DB estimation when refreshStorageStatsCache throws entirely", async () => {
+  it("falls back to the last scanned values when refreshStorageStatsCache throws entirely", async () => {
     prismaMock.systemSetting.findUnique.mockResolvedValue(null);
     // First call from refreshStorageStatsCache - throws
-    // Second call from getStorageVolumeFromDB - returns an adapter
+    // Then the last-scan fallback and the read of what the scope sees - return an adapter
     prismaMock.adapterConfig.findMany
       .mockRejectedValueOnce(new Error("DB connection error"))
-      .mockResolvedValueOnce([
-        { id: "cfg-db", name: "DB Only", adapterId: "local", type: "storage" } as any,
+      .mockResolvedValue([
+        { id: "cfg-db", name: "DB Only", adapterId: "local", type: "storage", tenantId: HOME_TENANT_ID } as any,
       ]);
-    prismaMock.execution.findMany.mockResolvedValue([
-      { size: BigInt(999) },
-    ] as any);
+    prismaMock.storageSnapshot.findFirst.mockResolvedValue({
+      size: BigInt(999),
+      count: 1,
+      createdAt: new Date("2026-09-20T12:00:00.000Z"),
+    } as any);
 
     const result = await getStorageVolume();
 
     expect(result).toHaveLength(1);
-    expect(result[0].name).toBe("DB Only");
-    expect(result[0].size).toBe(999);
-    expect(result[0].count).toBe(1);
+    expect(result[0]).toMatchObject({ name: "DB Only", size: 999, count: 1, scanError: true });
   });
 });
 
@@ -406,20 +410,24 @@ describe("refreshStorageStatsCache - adapter failure fallback", () => {
     prismaMock.storageSnapshot.createMany.mockResolvedValue({ count: 0 } as any);
     prismaMock.storageSnapshot.deleteMany.mockResolvedValue({ count: 0 } as any);
     prismaMock.systemSetting.findUnique.mockResolvedValue(null);
+    // No destination is shared with customers, and none was measured for a customer before.
+    prismaMock.connectionShare.findMany.mockResolvedValue([]);
+    prismaMock.storageSnapshot.findMany.mockResolvedValue([]);
   });
 
-  it("marks scanError true and uses DB fallback when adapter.list throws", async () => {
+  it("marks scanError true and keeps the last scanned values when adapter.list throws", async () => {
     vi.mocked(registry.get).mockReturnValue({
       list: vi.fn().mockRejectedValue(new Error("Connection refused")),
     } as any);
 
     prismaMock.adapterConfig.findMany.mockResolvedValue([
-      { id: "cfg-err", name: "Broken S3", adapterId: "s3", type: "storage", config: "{}" } as any,
+      { id: "cfg-err", name: "Broken S3", adapterId: "s3", type: "storage", config: "{}", tenantId: HOME_TENANT_ID } as any,
     ]);
-    prismaMock.execution.findMany.mockResolvedValue([
-      { size: BigInt(100) },
-      { size: BigInt(200) },
-    ] as any);
+    prismaMock.storageSnapshot.findFirst.mockResolvedValue({
+      size: BigInt(300),
+      count: 2,
+      createdAt: new Date("2026-09-21T06:00:00.000Z"),
+    } as any);
 
     const result = await refreshStorageStatsCache();
 
@@ -427,6 +435,22 @@ describe("refreshStorageStatsCache - adapter failure fallback", () => {
     expect(result[0].scanError).toBe(true);
     expect(result[0].size).toBe(300);
     expect(result[0].count).toBe(2);
+    expect(result[0].lastScanAt).toBe("2026-09-21T06:00:00.000Z");
+  });
+
+  it("reports zero and no scan date for a destination that was never scanned", async () => {
+    vi.mocked(registry.get).mockReturnValue({
+      list: vi.fn().mockRejectedValue(new Error("Connection refused")),
+    } as any);
+
+    prismaMock.adapterConfig.findMany.mockResolvedValue([
+      { id: "cfg-new", name: "New NAS", adapterId: "smb", type: "storage", config: "{}", tenantId: HOME_TENANT_ID } as any,
+    ]);
+    prismaMock.storageSnapshot.findFirst.mockResolvedValue(null);
+
+    const result = await refreshStorageStatsCache();
+
+    expect(result[0]).toMatchObject({ size: 0, count: 0, scanError: true, lastScanAt: null });
   });
 
   it("skips snapshots for adapters with scanError and logs a warning", async () => {
@@ -435,7 +459,7 @@ describe("refreshStorageStatsCache - adapter failure fallback", () => {
     } as any);
 
     prismaMock.adapterConfig.findMany.mockResolvedValue([
-      { id: "cfg-scan-err", name: "Faulty", adapterId: "local", type: "storage", config: "{}" } as any,
+      { id: "cfg-scan-err", name: "Faulty", adapterId: "local", type: "storage", config: "{}", tenantId: HOME_TENANT_ID } as any,
     ]);
     prismaMock.execution.findMany.mockResolvedValue([] as any);
 
@@ -455,7 +479,7 @@ describe("refreshStorageStatsCache - adapter failure fallback", () => {
     } as any);
 
     prismaMock.adapterConfig.findMany.mockResolvedValue([
-      { id: "cfg-filter", name: "S3", adapterId: "s3", type: "storage", config: "{}" } as any,
+      { id: "cfg-filter", name: "S3", adapterId: "s3", type: "storage", config: "{}", tenantId: HOME_TENANT_ID } as any,
     ]);
 
     const result = await refreshStorageStatsCache();

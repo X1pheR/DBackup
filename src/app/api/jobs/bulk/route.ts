@@ -1,20 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unauthorized } from "@/lib/server/unauthorized";
 import { headers } from "next/headers";
 import { z } from "zod";
 import { jobService } from "@/services/jobs/job-service";
-import { getAuthContext, checkPermissionWithContext } from "@/lib/auth/access-control";
-import { PERMISSIONS } from "@/lib/auth/permissions";
+import { getAuthContext, checkPermissionWithContext, hasPermissionWithContext } from "@/lib/auth/access-control";
+import { PERMISSIONS, TRASH_ADMIN_PERMISSION } from "@/lib/auth/permissions";
+import { PERMANENT_DELETE_REFUSED } from "@/lib/core/delete-mode";
 import { auditService } from "@/services/audit-service";
+import { changedNames, jobNames } from "@/services/audit/record-names";
 import { AUDIT_ACTIONS, AUDIT_RESOURCES } from "@/lib/core/audit-types";
 import { summarizeBulkResult, BULK_REQUEST_LIMIT } from "@/lib/core/bulk";
 import { logger } from "@/lib/logging/logger";
-import { wrapError, getErrorMessage, PermissionError } from "@/lib/logging/errors";
+import { PermissionError, wrapError } from "@/lib/logging/errors";
+import { serviceRefusal } from "@/lib/server/permission-refusal";
 
 const log = logger.child({ route: "jobs/bulk" });
 
 const BulkJobsSchema = z.object({
     action: z.enum(["delete", "enable", "disable"]),
     ids: z.array(z.string()).min(1).max(BULK_REQUEST_LIMIT),
+    /** A delete skips Recently deleted. */
+    permanently: z.boolean().optional(),
 });
 
 const LABELS = {
@@ -32,7 +38,7 @@ const LABELS = {
 export async function POST(req: NextRequest) {
     const ctx = await getAuthContext(await headers());
     if (!ctx) {
-        return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
+        return unauthorized();
     }
 
     try {
@@ -43,16 +49,21 @@ export async function POST(req: NextRequest) {
         if (!parsed.success) {
             return NextResponse.json({ success: false, error: "Invalid request body" }, { status: 400 });
         }
-        const { action, ids } = parsed.data;
+        const { action, ids, permanently = false } = parsed.data;
+        if (action === "delete" && permanently && !hasPermissionWithContext(ctx, TRASH_ADMIN_PERMISSION)) {
+            return NextResponse.json({ success: false, error: PERMANENT_DELETE_REFUSED }, { status: 403 });
+        }
 
+        // Read first, a deleted job is gone afterwards.
+        const names = await jobNames(ids);
         const result = action === "delete"
-            ? await jobService.deleteJobs(ids)
+            ? await jobService.deleteJobs(ids, { permanently, by: ctx.userId })
             : await jobService.setJobsEnabled(ids, action === "enable");
 
         // One audit entry for the batch. N entries would bury the signal that actually
         // matters, that somebody removed nine jobs in a single gesture.
-        await auditService.log(
-            ctx.userId,
+        await auditService.logFor(
+            ctx,
             action === "delete" ? AUDIT_ACTIONS.DELETE : AUDIT_ACTIONS.UPDATE,
             AUDIT_RESOURCES.JOB,
             {
@@ -61,6 +72,8 @@ export async function POST(req: NextRequest) {
                 requested: ids.length,
                 succeeded: result.succeeded.length,
                 failed: result.failed.length,
+                names: changedNames(result.succeeded, names),
+                ...(action === "delete" && permanently ? { permanently: true } : {}),
             }
         );
 
@@ -75,9 +88,11 @@ export async function POST(req: NextRequest) {
         if (error instanceof PermissionError) {
             return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 });
         }
+        const refused = serviceRefusal(error);
+        if (refused) return refused;
         log.error("Bulk job action failed", {}, wrapError(error));
         return NextResponse.json(
-            { success: false, error: getErrorMessage(error) || "Bulk action failed" },
+            { success: false, error: "The bulk action failed. The log of DBackup has the details." },
             { status: 500 }
         );
     }

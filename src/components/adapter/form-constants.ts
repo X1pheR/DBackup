@@ -9,19 +9,28 @@ export const STORAGE_CONNECTION_KEYS = [
     'password', 'accessKeyId', 'secretAccessKey',
     'authType',
     'privateKey', 'passphrase',
+    // The host key check of an SSH login, beside the login it guards. SFTP and rsync show it with
+    // their server, an adapter with an SSH mode in its SSH part, see `HostKeySwitch`.
+    'verifyHostKey',
     'clientId', 'clientSecret',
     // Where the connection terminates, not a tuning knob - a Docker daemon is reached
     // through its socket the way an FTP server is reached through host and port.
     'socketPath',
 ];
 
-export const STORAGE_CONFIG_KEYS = ['pathPrefix', 'storageClass', 'forcePathStyle', 'maxProtocol', 'tls', 'options', 'folderId', 'folderPath'];
+export const STORAGE_CONFIG_KEYS = ['pathPrefix', 'storageClass', 'forcePathStyle', 'maxProtocol', 'tls', 'trustServerCertificate', 'options', 'folderId', 'folderPath'];
+
+/**
+ * The config keys that say where inside the storage the files go, shown in the Location part
+ * of the connection form. The rest of `STORAGE_CONFIG_KEYS` goes to its Options part.
+ */
+export const STORAGE_LOCATION_KEYS = ['pathPrefix', 'storageClass', 'folderId', 'folderPath'];
 
 /**
  * Settings that are right out of the box and exist only for the case that is not.
  *
- * Rendered behind a disclosure rather than in the main body, so the common path is not asked
- * a question it has no way to answer. Anything here must have a working default.
+ * Kept out of the way, in the Options part of the connection form, so the common path is not
+ * asked a question it has no way to answer. Anything here must have a working default.
  */
 export const STORAGE_ADVANCED_KEYS = ['helperImage'];
 
@@ -33,9 +42,10 @@ export const NOTIFICATION_CONNECTION_KEYS = [
     'serverUrl', 'appToken', 'accessToken', 'topic',
     'botToken', 'chatId', 'messageThreadId',
     'accountSid', 'authToken',
+    'userKey', 'device',
 ];
 
-export const NOTIFICATION_CONFIG_KEYS = ['from', 'to', 'username', 'avatarUrl', 'channel', 'iconEmoji', 'customHeaders', 'payloadTemplate', 'priority', 'parseMode', 'disableNotification'];
+export const NOTIFICATION_CONFIG_KEYS = ['from', 'to', 'username', 'avatarUrl', 'channel', 'iconEmoji', 'customHeaders', 'payloadTemplate', 'priority', 'failurePriority', 'retry', 'expire', 'sound', 'parseMode', 'disableNotification'];
 
 export const PLACEHOLDERS: Record<string, string> = {
     "email.from": "\"Backup Service\" <backup@example.com>",
@@ -78,7 +88,8 @@ export const PLACEHOLDERS: Record<string, string> = {
     "mssql.sshPort": "22",
     "mssql.sshPrivateKey": "-----BEGIN RSA PRIVATE KEY-----\n\n\n-----END RSA PRIVATE KEY-----",
     // Options Examples
-    "mysql.options": "--single-transaction --quick",
+    "mysql.options": "--ignore-table=shop.sessions",
+    "mariadb.options": "--ignore-table=shop.sessions",
     "postgres.options": "--clean --if-exists",
     "mongodb.options": "--gzip --oplog",
     "firebird.options": "-v -g",
@@ -173,6 +184,13 @@ export const PLACEHOLDERS: Record<string, string> = {
     "generic-webhook.authHeader": "Bearer your-token-here",
     "generic-webhook.customHeaders": "X-Custom: value",
     "generic-webhook.payloadTemplate": "{\"text\": \"{{title}}: {{message}}\"}",
+
+    // Pushover
+    "pushover.userKey": "uQiRzpo4DXghDmr9QzzfQu27cmVRsG",
+    "pushover.device": "iphone, desktop",
+    "pushover.sound": "siren",
+    "pushover.retry": "60",
+    "pushover.expire": "3600",
 
     // Gotify
     "gotify.serverUrl": "https://gotify.example.com",

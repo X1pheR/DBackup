@@ -17,6 +17,12 @@ vi.mock('@/lib/prisma', () => ({
     },
 }));
 
+/** The local network check of the tenant of a connection, which passes unless a test says otherwise. */
+const reachMock = vi.hoisted(() => vi.fn());
+vi.mock('@/services/tenant/tenant-network', () => ({
+    assertTenantReach: (...args: unknown[]) => reachMock(...args),
+}));
+
 vi.mock('@/lib/adapters/config-resolver', () => ({
     resolveAdapterConfig: vi.fn(async (config: unknown) => ({ ...(config as Record<string, unknown>) })),
 }));
@@ -170,7 +176,9 @@ function makeDirectorySource(overrides: Partial<DirectorySourceContext> = {}): D
 const createdTempFiles: string[] = [];
 afterEach(async () => {
     for (const f of createdTempFiles.splice(0)) {
-        await fs.rm(f, { recursive: true, force: true }).catch(() => {});
+        // The archive of a run sits in a directory of its own, which goes with it.
+        const target = path.basename(path.dirname(f)).startsWith('dbackup-run-') ? path.dirname(f) : f;
+        await fs.rm(target, { recursive: true, force: true }).catch(() => {});
     }
 });
 
@@ -202,6 +210,37 @@ describe('executeCombinedDump', () => {
         expect(stagesSet(ctx)).toEqual(['Dumping Databases', 'Collecting Files', 'Processing']);
     });
 
+    it('gives every run a directory of its own, so two runs with the same file name never share a file', async () => {
+        const prisma = (await import('@/lib/prisma')).default as unknown as { namingTemplate: { findFirst: ReturnType<typeof vi.fn> } };
+        // Only the date in the name: two runs of one day resolve the same file name.
+        prisma.namingTemplate.findFirst.mockResolvedValue({ pattern: '{job_name}_yyyy-MM-dd' });
+        const run = async (content: string) => {
+            const ctx = makeCtx({
+                sourceAdapter: undefined,
+                sources: [makeDirectorySource({ adapter: makeFakeStorageAdapter({ 'a.txt': content }) })],
+                job: makeJob({ source: null }),
+            });
+            await executeCombinedDump(ctx);
+            createdTempFiles.push(ctx.tempFile!);
+            return ctx;
+        };
+
+        try {
+            const first = await run('FIRST');
+            const second = await run('SECOND RUN');
+
+            expect(path.basename(second.tempFile!)).toBe(path.basename(first.tempFile!));
+            expect(second.tempFile).not.toBe(first.tempFile);
+            expect(path.dirname(first.tempFile!)).toBe(first.runDir);
+            expect(path.basename(first.runDir!)).toMatch(/^dbackup-run-/);
+            // The first archive is still whole beside the second.
+            const manifest = await readArchiveManifest(await localFileSource(first.tempFile!));
+            expect(manifest.version).toBe(2);
+        } finally {
+            prisma.namingTemplate.findFirst.mockResolvedValue(null);
+        }
+    });
+
     it('shows only the file phase for a directory-only backup', async () => {
         const ctx = makeCtx({
             sourceAdapter: undefined,
@@ -214,6 +253,25 @@ describe('executeCombinedDump', () => {
 
         // Never "Dumping Databases" - the complaint that started this.
         expect(stagesSet(ctx)).toEqual(['Collecting Files', 'Processing']);
+    });
+
+    it('keeps when the dumps started, before the first database was dumped, for the sidecar', async () => {
+        const dumpedAt: number[] = [];
+        const base = makeFakeDbAdapter();
+        const dbAdapter = makeFakeDbAdapter({
+            dumpOne: vi.fn(async (...args: Parameters<NonNullable<DatabaseAdapter['dumpOne']>>) => {
+                dumpedAt.push(Date.now());
+                return base.dumpOne!(...args);
+            }),
+        });
+        const ctx = makeCtx({ sourceAdapter: dbAdapter, job: makeJob({ databases: JSON.stringify(['db1', 'db2']) }) });
+
+        await executeCombinedDump(ctx);
+        createdTempFiles.push(ctx.tempFile!);
+
+        const started = new Date(ctx.metadata.dumpsStartedAt).getTime();
+        expect(started).toBeLessThanOrEqual(dumpedAt[0]);
+        expect(ctx.metadata.names).toEqual(['db1', 'db2']);
     });
 
     it('combines multiple database dumps and a directory source into one v2 archive', async () => {
@@ -335,8 +393,42 @@ describe('executeCombinedDump', () => {
         createdTempFiles.push(ctx.tempFile!);
 
         expect(dbAdapter.dumpOne).toHaveBeenCalledTimes(2);
-        expect(dbAdapter.dumpOne).toHaveBeenCalledWith(expect.anything(), 'auto1', expect.any(String), expect.anything(), expect.any(Function));
-        expect(dbAdapter.dumpOne).toHaveBeenCalledWith(expect.anything(), 'auto2', expect.any(String), expect.anything(), expect.any(Function));
+        expect(dbAdapter.dumpOne).toHaveBeenCalledWith(expect.anything(), 'auto1', expect.any(String), expect.anything(), expect.any(Function), expect.any(Function));
+        expect(dbAdapter.dumpOne).toHaveBeenCalledWith(expect.anything(), 'auto2', expect.any(String), expect.anything(), expect.any(Function), expect.any(Function));
+    });
+
+    it('reports where each database stands, so the page of the run fills a row for each', async () => {
+        const setDumps = vi.fn();
+        const ctx = makeCtx({
+            sourceAdapter: makeFakeDbAdapter(),
+            job: makeJob({ databases: JSON.stringify(['db1', 'db2']) }),
+            setDumps,
+        });
+
+        await executeCombinedDump(ctx);
+        createdTempFiles.push(ctx.tempFile!);
+
+        const states = setDumps.mock.calls.map(([dumps]) => dumps.map((dump: { name: string; state: string }) => `${dump.name}:${dump.state}`).join(' '));
+        expect(states[0]).toBe('db1:waiting db2:waiting');
+        expect(states).toContain('db1:dumping db2:waiting');
+        expect(states).toContain('db1:done db2:dumping');
+        const last = setDumps.mock.calls.at(-1)![0];
+        expect(last).toEqual([
+            expect.objectContaining({ name: 'db1', state: 'done', bytes: Buffer.byteLength('-- dump of db1'), startedAt: expect.any(String), endedAt: expect.any(String) }),
+            expect.objectContaining({ name: 'db2', state: 'done', bytes: Buffer.byteLength('-- dump of db2') }),
+        ]);
+    });
+
+    it('marks the database a dump failed on, before the run fails', async () => {
+        const setDumps = vi.fn();
+        const ctx = makeCtx({
+            sourceAdapter: makeFakeDbAdapter({ dumpOne: vi.fn().mockRejectedValue(new Error('access denied')) }),
+            job: makeJob({ databases: JSON.stringify(['db1', 'db2']) }),
+            setDumps,
+        });
+
+        await expect(executeCombinedDump(ctx)).rejects.toThrow('access denied');
+        expect(setDumps.mock.calls.at(-1)![0].map((dump: { state: string }) => dump.state)).toEqual(['failed', 'waiting']);
     });
 
     it('throws when the database adapter does not support combined backups (no dumpOne)', async () => {
@@ -548,6 +640,51 @@ describe('executeCombinedDump - shadow copies', () => {
             expect.any(Function),
         );
         expect(createSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('checks the share a snapshot names like the configured one, in the tenant of the connection', async () => {
+        reachMock.mockResolvedValue(undefined);
+        const { adapter } = snapshotSource();
+        const ctx = makeCtx({
+            sourceAdapter: undefined,
+            sources: [makeDirectorySource({ adapter, tenantId: 'acme', config: { address: '//server/share', useVss: true } })],
+            job: makeJob({ source: null }),
+        });
+
+        await executeCombinedDump(ctx);
+        createdTempFiles.push(ctx.tempFile!);
+
+        expect(reachMock).toHaveBeenCalledWith('acme', 'sftp', expect.objectContaining({ address: '//server/share@snap' }));
+    });
+
+    it('reads nothing through a snapshot whose share the tenant may not reach, and leaves it for cleanup', async () => {
+        reachMock.mockRejectedValueOnce(new Error('Acme reaches no address of the local network, 10.0.0.9 is one.'));
+        const { adapter } = snapshotSource();
+        const ctx = makeCtx({
+            sourceAdapter: undefined,
+            sources: [makeDirectorySource({ adapter, tenantId: 'acme', config: { address: '//server/share', useVss: true } })],
+            job: makeJob({ source: null }),
+        });
+
+        await expect(executeCombinedDump(ctx)).rejects.toThrow(/reaches no address of the local network/);
+        expect(adapter.downloadDirectory).not.toHaveBeenCalled();
+        expect(ctx.shadowCopies).toHaveLength(1);
+        expect(ctx.shadowCopies![0].released).toBe(false);
+    });
+
+    it('checks no snapshot of the home tenant', async () => {
+        reachMock.mockClear();
+        const { adapter } = snapshotSource();
+        const ctx = makeCtx({
+            sourceAdapter: undefined,
+            sources: [makeDirectorySource({ adapter, tenantId: 'default', config: { address: '//server/share', useVss: true } })],
+            job: makeJob({ source: null }),
+        });
+
+        await executeCombinedDump(ctx);
+        createdTempFiles.push(ctx.tempFile!);
+
+        expect(reachMock).not.toHaveBeenCalled();
     });
 
     it('leaves a source without the option completely alone', async () => {

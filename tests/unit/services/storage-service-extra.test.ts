@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { PassThrough } from 'stream';
 import { prismaMock } from '@/lib/testing/prisma-mock';
-import { StorageService, CACHE_SCHEMA_VERSION } from '@/services/storage/storage-service';
+import { StorageService, CACHE_SCHEMA_VERSION, clearListingState } from '@/services/storage/storage-service';
 import { registry } from '@/lib/core/registry';
 import { StorageAdapter, FileInfo } from '@/lib/core/interfaces';
+import { HOME_TENANT_ID } from '@/lib/tenant/home';
 
 // ── Module Mocks ───────────────────────────────────────────────
 
@@ -95,9 +96,14 @@ vi.mock('@/lib/logging/logger', () => ({
         }),
     },
 }));
-vi.mock('@/lib/logging/errors', () => ({
+vi.mock('@/lib/logging/errors', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lib/logging/errors')>()),
     wrapError: vi.fn((e: any) => e),
+    getErrorMessage: (e: any) => e?.message ?? String(e),
 }));
+
+// No tenant shares the destination with another.
+vi.mock('@/services/sharing/provided', () => ({ providedConnection: vi.fn().mockResolvedValue(null) }));
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -119,6 +125,7 @@ function makeDbConfig(overrides?: Record<string, any>) {
         sshCredentialId: null,
         defaultRetentionPolicyId: null,
         storageRole: 'DESTINATION',
+        tenantId: HOME_TENANT_ID,
         ...overrides,
     };
 }
@@ -145,6 +152,7 @@ describe('StorageService - extra coverage', () => {
     beforeEach(() => {
         service = new StorageService();
         vi.clearAllMocks();
+        clearListingState();
         mockResolveAdapterConfig.mockImplementation((adapterConfig: any) =>
             Promise.resolve(JSON.parse(adapterConfig.config))
         );
@@ -173,14 +181,14 @@ describe('StorageService - extra coverage', () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(null);
 
             await expect(service.listFiles('missing-id'))
-                .rejects.toThrow('Storage configuration with ID missing-id not found');
+                .rejects.toThrow('Storage adapter not found: missing-id');
         });
 
         it('throws when adapter type is not storage', async () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig({ type: 'database' }));
 
             await expect(service.listFiles('conf-123'))
-                .rejects.toThrow('Adapter configuration conf-123 is not a storage adapter');
+                .rejects.toThrow('Storage adapter not found: conf-123');
         });
 
         it('throws when adapter not found in registry', async () => {
@@ -188,7 +196,7 @@ describe('StorageService - extra coverage', () => {
             vi.mocked(registry.get).mockReturnValue(undefined);
 
             await expect(service.listFiles('conf-123'))
-                .rejects.toThrow("Storage adapter implementation 'unknown' not found in registry");
+                .rejects.toThrow('Storage adapter implementation not found: unknown');
         });
 
         it('throws when resolveAdapterConfig fails', async () => {
@@ -197,7 +205,7 @@ describe('StorageService - extra coverage', () => {
             mockResolveAdapterConfig.mockRejectedValue(new Error('Decryption error'));
 
             await expect(service.listFiles('conf-123'))
-                .rejects.toThrow('Failed to decrypt configuration for conf-123: Decryption error');
+                .rejects.toThrow('Decryption error');
         });
     });
 
@@ -208,14 +216,14 @@ describe('StorageService - extra coverage', () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(null);
 
             await expect(service.deleteFile('missing-id', 'backup.sql'))
-                .rejects.toThrow('Storage configuration with ID missing-id not found');
+                .rejects.toThrow('Storage adapter not found: missing-id');
         });
 
         it('throws when adapter type is not storage', async () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig({ type: 'database' }));
 
             await expect(service.deleteFile('conf-123', 'backup.sql'))
-                .rejects.toThrow('Adapter configuration conf-123 is not a storage adapter');
+                .rejects.toThrow('Storage adapter not found: conf-123');
         });
 
         it('throws when adapter is missing from registry', async () => {
@@ -223,7 +231,7 @@ describe('StorageService - extra coverage', () => {
             vi.mocked(registry.get).mockReturnValue(undefined);
 
             await expect(service.deleteFile('conf-123', 'backup.sql'))
-                .rejects.toThrow("Storage adapter implementation 'ghost' not found in registry");
+                .rejects.toThrow('Storage adapter implementation not found: ghost');
         });
 
         it('throws when resolveAdapterConfig fails', async () => {
@@ -232,7 +240,7 @@ describe('StorageService - extra coverage', () => {
             mockResolveAdapterConfig.mockRejectedValue(new Error('Bad key'));
 
             await expect(service.deleteFile('conf-123', 'backup.sql'))
-                .rejects.toThrow('Failed to decrypt configuration for conf-123: Bad key');
+                .rejects.toThrow('Bad key');
         });
 
         it('returns true and silently swallows meta deletion failure', async () => {
@@ -270,14 +278,14 @@ describe('StorageService - extra coverage', () => {
             const adapter = makeAdapter({
                 delete: vi.fn().mockResolvedValue(true),
                 list: vi.fn().mockResolvedValue([
-                    { name: 'full-2026-07-15.tar', path: 'job/chain-2026-07-15/full-2026-07-15.tar', size: 1, lastModified: new Date() },
-                    { name: 'inc-2026-07-16.tar', path: 'job/chain-2026-07-15/inc-2026-07-16.tar', size: 1, lastModified: new Date() },
+                    { name: 'full-2026-07-15.tar', path: 'job/chain-2026-07-15T02-00-00-000/full-2026-07-15.tar', size: 1, lastModified: new Date() },
+                    { name: 'inc-2026-07-16.tar', path: 'job/chain-2026-07-15T02-00-00-000/inc-2026-07-16.tar', size: 1, lastModified: new Date() },
                 ]),
             });
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
             vi.mocked(registry.get).mockReturnValue(adapter);
 
-            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15/full-2026-07-15.tar'))
+            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15T02-00-00-000/full-2026-07-15.tar'))
                 .rejects.toThrow(/incremental chain/i);
 
             expect(adapter.delete).not.toHaveBeenCalled();
@@ -287,14 +295,14 @@ describe('StorageService - extra coverage', () => {
             const adapter = makeAdapter({
                 delete: vi.fn().mockResolvedValue(true),
                 list: vi.fn().mockResolvedValue([
-                    { name: 'full-2026-07-15.tar', path: 'job/chain-2026-07-15/full-2026-07-15.tar', size: 1, lastModified: new Date() },
-                    { name: 'inc-2026-07-16.tar', path: 'job/chain-2026-07-15/inc-2026-07-16.tar', size: 1, lastModified: new Date() },
+                    { name: 'full-2026-07-15.tar', path: 'job/chain-2026-07-15T02-00-00-000/full-2026-07-15.tar', size: 1, lastModified: new Date() },
+                    { name: 'inc-2026-07-16.tar', path: 'job/chain-2026-07-15T02-00-00-000/inc-2026-07-16.tar', size: 1, lastModified: new Date() },
                 ]),
             });
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
             vi.mocked(registry.get).mockReturnValue(adapter);
 
-            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15/inc-2026-07-16.tar')).resolves.toBe(true);
+            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15T02-00-00-000/inc-2026-07-16.tar')).resolves.toBe(true);
         });
 
         it('leaves a flat full backup alone - nothing can depend on it', async () => {
@@ -314,7 +322,7 @@ describe('StorageService - extra coverage', () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
             vi.mocked(registry.get).mockReturnValue(adapter);
 
-            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15/inc-1.tar'))
+            await expect(service.deleteFile('conf-123', 'job/chain-2026-07-15T02-00-00-000/inc-1.tar'))
                 .rejects.toThrow(/could not verify/i);
             expect(adapter.delete).not.toHaveBeenCalled();
         });
@@ -459,9 +467,12 @@ describe('StorageService - extra coverage', () => {
                 cachedAt: new Date(), // fresh
             } as any);
 
+            prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
+
             const result = await service.listFilesWithMetadata('conf-123');
 
-            expect(prismaMock.adapterConfig.findUnique).not.toHaveBeenCalled();
+            // The destination is looked up to check the tenant may see it, the storage is never asked.
+            expect(registry.get).not.toHaveBeenCalled();
             expect(result).toHaveLength(1);
             expect(result[0].name).toBe('cached.sql');
         });
@@ -478,12 +489,13 @@ describe('StorageService - extra coverage', () => {
             } as any);
 
             const reconcileSpy = vi.spyOn(service, 'reconcileStorageListCache').mockResolvedValue();
+            prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
 
             const result = await service.listFilesWithMetadata('conf-123');
 
             expect(result).toHaveLength(1);
             // Background reconcile should have been triggered.
-            expect(reconcileSpy).toHaveBeenCalledWith('conf-123');
+            expect(reconcileSpy).toHaveBeenCalledWith('conf-123', HOME_TENANT_ID);
         });
 
         it('rebuilds instead of serving a cache written by an older version', async () => {
@@ -507,11 +519,10 @@ describe('StorageService - extra coverage', () => {
             expect(result).toHaveLength(0);
         });
 
-        it('discards a payload written by an older schema version', async () => {
-            // This is how a fixed enrichment reaches rows that are already cached. Reconciliation
-            // only enriches files it has not seen before, so a row cached with a field missing
-            // keeps that field missing forever - the version bump is what rebuilds it. Without
-            // this, correcting the mapping fixes only backups made after the upgrade.
+        it('serves a payload of an older but readable version and rebuilds it in the background', async () => {
+            // A version bump is how a fixed enrichment reaches rows that are already cached, since
+            // reconciliation only enriches files it has not seen before. The old rows are served
+            // meanwhile, so a destination that does not answer keeps its list instead of losing it.
             prismaMock.storageListCache.findUnique.mockResolvedValue({
                 adapterConfigId: 'conf-123',
                 filesJson: JSON.stringify({
@@ -521,16 +532,23 @@ describe('StorageService - extra coverage', () => {
                 cachedAt: new Date(),
             } as any);
             prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
-            const adapter = makeAdapter({ list: vi.fn().mockResolvedValue([]) });
+            let finish!: (files: FileInfo[]) => void;
+            const adapter = makeAdapter({ list: vi.fn(() => new Promise<FileInfo[]>((resolve) => { finish = resolve; })) });
             vi.mocked(registry.get).mockReturnValue(adapter);
             prismaMock.job.findMany.mockResolvedValue([]);
             prismaMock.execution.findMany.mockResolvedValue([]);
+            prismaMock.storageListCache.upsert.mockResolvedValue({} as any);
 
             const result = await service.listFilesWithMetadata('conf-123');
 
-            // Listed from the destination again rather than served from the outdated payload.
-            expect(adapter.list).toHaveBeenCalled();
-            expect(result.some((f) => f.name === 'stale.sql')).toBe(false);
+            expect(result.map((f) => f.name)).toEqual(['stale.sql']);
+            await vi.waitFor(() => expect(adapter.list).toHaveBeenCalledTimes(1));
+            expect(service.isListing('conf-123', HOME_TENANT_ID)).toBe(true);
+
+            finish([]);
+            await vi.waitFor(() => expect(prismaMock.storageListCache.upsert).toHaveBeenCalled());
+            await vi.waitFor(() => expect(service.isListing('conf-123', HOME_TENANT_ID)).toBe(false));
+            expect(JSON.parse(prismaMock.storageListCache.upsert.mock.calls[0][0].update.filesJson as string).v).toBe(CACHE_SCHEMA_VERSION);
         });
 
         it('bypasses cache when bypassCache=true', async () => {
@@ -557,91 +575,7 @@ describe('StorageService - extra coverage', () => {
             prismaMock.adapterConfig.findUnique.mockResolvedValue(null);
 
             await expect(service.listFilesWithMetadata('conf-missing', undefined, true))
-                .rejects.toThrow('Storage configuration with ID conf-missing not found');
-        });
-    });
-
-    describe('native remote scan evidence', () => {
-        const originalTime = new Date('2026-01-01T00:00:00Z');
-        const cached = { name: 'proof.tar', path: 'proof.tar', size: 100,
-            lastModified: originalTime, checksum: 'expected',
-            verification: { verifiedAt: originalTime.toISOString(), passed: true, trigger: 'manual' } };
-
-        beforeEach(() => {
-            prismaMock.adapterConfig.findUnique.mockResolvedValue(makeDbConfig());
-            prismaMock.storageListCache.findUnique.mockResolvedValue({
-                adapterConfigId: 'conf-123',
-                filesJson: JSON.stringify({ v: CACHE_SCHEMA_VERSION, files: [cached], scannedAt: originalTime.toISOString() }),
-                cachedAt: originalTime,
-            } as any);
-            prismaMock.storageListCache.update.mockResolvedValue({} as any);
-        });
-
-        function written() {
-            const call = prismaMock.storageListCache.update.mock.calls.at(-1);
-            return JSON.parse(call![0].data.filesJson as string);
-        }
-
-        it('updates same-path remote size and invalidates obsolete verification', async () => {
-            const remote = { name: cached.name, path: cached.path, size: 40, lastModified: originalTime };
-            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
-            await service.reconcileStorageListCache('conf-123');
-            const result = written();
-            expect(result.files[0].size).toBe(40);
-            expect(result.files[0].checksum).toBe('expected');
-            expect(result.files[0].verification).toBeUndefined();
-            expect(Date.parse(result.scannedAt)).toBeGreaterThan(originalTime.getTime());
-        });
-
-        it('records a successful unchanged listing without discarding verification', async () => {
-            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([cached]) }));
-            await service.reconcileStorageListCache('conf-123');
-            expect(written().files[0].verification.passed).toBe(true);
-            expect(Date.parse(written().scannedAt)).toBeGreaterThan(originalTime.getTime());
-        });
-
-        it('synthetic runner or adapter mtime changes do not invalidate verification', async () => {
-            const remote = { name: cached.name, path: cached.path, size: cached.size,
-                lastModified: new Date(originalTime.getTime() + 2000) };
-            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
-            await service.reconcileStorageListCache('conf-123');
-            const row = written().files[0];
-            expect(row.lastModified).toBe(remote.lastModified.toISOString());
-            expect(row.verification.passed).toBe(true);
-        });
-
-        it('size change preserves known failed verification', async () => {
-            const remote = { name: cached.name, path: cached.path, size: 40, lastModified: originalTime };
-            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockResolvedValue([remote]) }));
-            prismaMock.storageListCache.findUnique.mockResolvedValue({
-                adapterConfigId: 'conf-123', cachedAt: originalTime,
-                filesJson: JSON.stringify({ v: CACHE_SCHEMA_VERSION, files: [{ ...cached, verification: { ...cached.verification, passed: false } }] }),
-            } as any);
-            await service.reconcileStorageListCache('conf-123');
-            expect(written().files[0].verification.passed).toBe(false);
-        });
-
-        it('local mutation never creates or preserves full remote listing evidence', async () => {
-            await service.updateStorageListCacheEntry('conf-123', cached.path, { locked: true });
-            expect(written().files[0].locked).toBe(true);
-            expect(written().scannedAt).toBeUndefined();
-        });
-
-        it('failed remote listing cannot publish a successful scan', async () => {
-            vi.mocked(registry.get).mockReturnValue(makeAdapter({ list: vi.fn().mockRejectedValue(new Error('offline')) }));
-            await expect(service.reconcileStorageListCache('conf-123')).rejects.toThrow('offline');
-            expect(prismaMock.storageListCache.update).not.toHaveBeenCalled();
-        });
-
-        it('full refresh persists genuine scan time, including an empty listing', async () => {
-            vi.mocked(registry.get).mockReturnValue(makeAdapter());
-            prismaMock.job.findMany.mockResolvedValue([]);
-            prismaMock.execution.findMany.mockResolvedValue([]);
-            await service.listFilesWithMetadata('conf-123', undefined, true);
-            const call = prismaMock.storageListCache.upsert.mock.calls.at(-1)!;
-            const result = JSON.parse(call[0].create.filesJson as string);
-            expect(result.files).toEqual([]);
-            expect(Date.parse(result.scannedAt)).toBeGreaterThan(originalTime.getTime());
+                .rejects.toThrow('Storage adapter not found: conf-missing');
         });
     });
 

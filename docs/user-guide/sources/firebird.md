@@ -17,7 +17,7 @@ Firebird 2.5 and the legacy `.gdb` file format are not supported.
 | Mode | Description |
 | :--- | :--- |
 | **Direct** | DBackup runs `gbak`/`isql` locally and connects to the remote Firebird server over its wire protocol (port 3050) |
-| **SSH** | DBackup connects via SSH and runs `gbak`/`isql` on the remote host, reading the local `.fdb` path directly |
+| **Over SSH** | DBackup connects via SSH and runs `gbak`/`isql` on the remote host, reading the local `.fdb` path directly |
 
 ## Architecture
 
@@ -35,22 +35,26 @@ A `USERNAME_PASSWORD` credential profile is required for the SYSDBA (or equivale
 
 | Field | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| **Connection Mode** | Direct (TCP) or SSH | `Direct` | ✅ |
-| **Host** | Firebird server hostname or IP | `localhost` | ✅ |
-| **Port** | Firebird server port | `3050` | ✅ |
-| **Primary Credential** | `USERNAME_PASSWORD` credential profile | - | ✅ |
-| **Database Aliases** | List of `{ name, path }` entries - the alias shown in DBackup and the `.fdb` path on the Firebird server | - | ✅ (at least one) |
-| **Additional Options** | Extra `gbak` flags | - | ❌ |
+| **How DBackup connects** | **Direct** or **Over SSH** | - | ✅ |
+| **Host** | Firebird server hostname or IP, without spaces, `:` or a leading `-`, and no protocol like `inet`. A port may follow as `host/3051`, an IPv6 address goes in brackets | `localhost` | ✅ |
+| **Port** | Firebird server port, a whole number from 1 to 65535 | `3050` | ✅ |
+| **Login** | `USERNAME_PASSWORD` credential profile | - | ✅ |
+| **Aliases** | List of `{ name, path }` entries - the alias shown in DBackup and the `.fdb` path on the Firebird server | - | ✅ (at least one) |
+| **Extra options** | Extra `gbak` flags | - | ❌ |
+
+::: info Extra options are for platform admins
+In direct mode the dump tools run on the server DBackup runs on, where an option can name any file DBackup may write. So only a platform admin, signed in with a session in the home tenant, saves, changes or tests a direct connection with **Extra options**, and anyone else opens such a connection read-only and may still pick it in a job. Over SSH the options are open to everyone. See [Connections to the Server DBackup Runs On](/user-guide/admin/tenants#connections-to-the-server-dbackup-runs-on).
+:::
 
 ### SSH Mode Fields
 
-These fields appear when **Connection Mode** is set to **SSH**:
+These fields appear in the **SSH server** part when **How DBackup connects** is set to **Over SSH**:
 
 | Field | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| **SSH Host** | SSH server hostname or IP | - | ✅ |
-| **SSH Port** | SSH server port | `22` | ❌ |
-| **SSH Credential** | `SSH_KEY` credential profile (username + key or password) | - | ✅ |
+| **SSH host** | SSH server hostname or IP | - | ✅ |
+| **Port** | SSH server port | `22` | ❌ |
+| **SSH login** | `SSH_KEY` credential profile (username + key or password) | - | ✅ |
 
 ::: tip Paths in SSH Mode
 In SSH mode, database paths are local paths **on the SSH target**, since `gbak` runs there directly - not paths as seen from the Firebird server's own network. In Direct mode, paths are as seen from the Firebird server (aliases the server itself resolves).
@@ -63,7 +67,7 @@ In SSH mode, database paths are local paths **on the SSH target**, since `gbak` 
 ```
 Host: firebird.example.com
 Port: 3050
-Primary Credential: my-firebird-sysdba  (USERNAME_PASSWORD profile)
+Login: my-firebird-sysdba  (USERNAME_PASSWORD profile)
 Database Aliases:
   erp  -> /data/erp.fdb
   crm  -> /data/crm.fdb
@@ -73,7 +77,7 @@ Database Aliases:
 
 ```
 SSH Host: firebird.example.com
-SSH Credential: my-firebird-ssh-key  (SSH_KEY profile)
+SSH login: my-firebird-ssh-key  (SSH_KEY profile)
 Database Aliases:
   erp  -> /var/lib/firebird/data/erp.fdb
 ```
@@ -94,6 +98,8 @@ Because a Firebird alias has no meaning without a matching file path, restore on
 :::
 
 Restoring always replaces the target file's contents (`gbak -rep`) - there's no separate "create only" step, so make sure you're restoring into the intended alias.
+
+A database of the backup whose name is no alias of the target source is restored only into a path you enter for it. DBackup never takes the name stored in the backup as the file to replace, since whoever can write to the destination chose that name.
 
 DBackup also blocks restoring a backup taken on a newer Firebird version onto an older target server, consistent with the version guard used by other adapters.
 
@@ -152,6 +158,6 @@ Running restore of a newer database version on an older server is not recommende
 
 ## See Also
 
-- [Storage Explorer](/user-guide/features/storage-explorer) - Browse and download backups
+- [Backups](/user-guide/features/backups) - Browse and download backups
 - [Restore Guide](/user-guide/features/restore) - General restore documentation
 - [Encryption](/user-guide/security/encryption) - Encrypting your backups

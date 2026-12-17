@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { PermissionError, ApiKeyError } from "@/lib/logging/errors";
+import { PermissionError, ApiKeyError, NotFoundError } from "@/lib/logging/errors";
+import { recordKeyRefusal } from "@/lib/auth/api-key-refusal";
 
 // Mock logger
 vi.mock("@/lib/logging/logger", () => ({
@@ -38,11 +39,16 @@ vi.mock("@/services/backup/backup-service", () => ({
 }));
 
 // Mock auditService
-const mockAuditLog = vi.fn();
+const mockAuditLogFor = vi.fn();
 vi.mock("@/services/audit-service", () => ({
   auditService: {
-    log: (...args: any[]) => mockAuditLog(...args),
+    logFor: (...args: any[]) => mockAuditLogFor(...args),
   },
+}));
+
+// The name of the job, for the audit entry
+vi.mock("@/services/jobs/job-audit", () => ({
+  jobAuditName: async () => "Shop nightly",
 }));
 
 // Mock apiKeyService
@@ -53,19 +59,18 @@ vi.mock("@/services/auth/api-key-service", () => ({
   },
 }));
 
-// Mock prisma (used to look up user name for session-auth trigger label)
-const mockUserFindUnique = vi.fn();
-vi.mock("@/lib/prisma", () => ({
-  default: {
-    user: {
-      findUnique: (...args: any[]) => mockUserFindUnique(...args),
-    },
+// Mock userService (used to look up user name for session-auth trigger label)
+const mockUserNameOf = vi.fn();
+vi.mock("@/services/user/user-service", () => ({
+  userService: {
+    nameOf: (...args: any[]) => mockUserNameOf(...args),
   },
 }));
 
 vi.mock("@/lib/auth/permissions", () => ({
   PERMISSIONS: {
     JOBS: { EXECUTE: "jobs:execute" },
+    STORAGE: { DELETE: "storage:delete" },
   },
 }));
 
@@ -84,7 +89,7 @@ describe("POST /api/jobs/[id]/run", () => {
     vi.clearAllMocks();
     mockHeaders.mockReturnValue(fakeHeaders);
     mockApiKeyGetById.mockResolvedValue({ name: "Test API Key" });
-    mockUserFindUnique.mockResolvedValue({ name: "Test User" });
+    mockUserNameOf.mockResolvedValue("Test User");
   });
 
   function createRequest() {
@@ -108,7 +113,11 @@ describe("POST /api/jobs/[id]/run", () => {
   });
 
   it("should return 401 for disabled API key", async () => {
-    mockGetAuthContext.mockRejectedValue(new ApiKeyError("disabled", "API key is disabled"));
+    // A refused key leaves no context and its reason, see `getAuthContext`.
+    mockGetAuthContext.mockImplementation(async (headers: Headers) => {
+      recordKeyRefusal(headers, new ApiKeyError("disabled", "API key is disabled").message);
+      return null;
+    });
 
     const response = await POST(createRequest(), createProps());
     const body = await response.json();
@@ -119,7 +128,11 @@ describe("POST /api/jobs/[id]/run", () => {
   });
 
   it("should return 401 for expired API key", async () => {
-    mockGetAuthContext.mockRejectedValue(new ApiKeyError("expired", "API key has expired"));
+    // A refused key leaves no context and its reason, see `getAuthContext`.
+    mockGetAuthContext.mockImplementation(async (headers: Headers) => {
+      recordKeyRefusal(headers, new ApiKeyError("expired", "API key has expired").message);
+      return null;
+    });
 
     const response = await POST(createRequest(), createProps());
     const body = await response.json();
@@ -132,7 +145,7 @@ describe("POST /api/jobs/[id]/run", () => {
     mockGetAuthContext.mockResolvedValue({
       userId: "user-1",
       permissions: ["jobs:read"],
-      isSuperAdmin: false,
+      isPlatformAdmin: false,
       authMethod: "apikey",
     });
     mockCheckPermissionWithContext.mockImplementation(() => {
@@ -151,7 +164,7 @@ describe("POST /api/jobs/[id]/run", () => {
     const ctx = {
       userId: "user-1",
       permissions: ["jobs:execute"],
-      isSuperAdmin: false,
+      isPlatformAdmin: false,
       authMethod: "apikey",
       apiKeyId: "key-1",
     };
@@ -162,7 +175,7 @@ describe("POST /api/jobs/[id]/run", () => {
       executionId: "exec-123",
       message: "Job queued successfully",
     });
-    mockAuditLog.mockResolvedValue(undefined);
+    mockAuditLogFor.mockResolvedValue(undefined);
 
     const response = await POST(createRequest(), createProps("job-42"));
     const body = await response.json();
@@ -179,7 +192,7 @@ describe("POST /api/jobs/[id]/run", () => {
     mockGetAuthContext.mockResolvedValue({
       userId: "user-1",
       permissions: ["jobs:execute"],
-      isSuperAdmin: false,
+      isPlatformAdmin: false,
       authMethod: "apikey",
       apiKeyId: "key-99",
     });
@@ -189,15 +202,18 @@ describe("POST /api/jobs/[id]/run", () => {
       executionId: "exec-1",
       message: "Queued",
     });
-    mockAuditLog.mockResolvedValue(undefined);
+    mockAuditLogFor.mockResolvedValue(undefined);
 
     await POST(createRequest(), createProps("job-1"));
 
-    expect(mockAuditLog).toHaveBeenCalledWith(
-      "user-1",
+    // The key goes with the caller, so the entry names it in its own column too.
+    expect(mockAuditLogFor).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "user-1", authMethod: "apikey", apiKeyId: "key-99" }),
       "execute",
       "job",
       expect.objectContaining({
+        name: "Shop nightly",
+        executionId: "exec-1",
         trigger: "api",
         apiKeyId: "key-99",
       }),
@@ -209,7 +225,7 @@ describe("POST /api/jobs/[id]/run", () => {
     mockGetAuthContext.mockResolvedValue({
       userId: "user-1",
       permissions: ["jobs:execute"],
-      isSuperAdmin: true,
+      isPlatformAdmin: true,
       authMethod: "session",
     });
     mockCheckPermissionWithContext.mockReturnValue(undefined);
@@ -218,15 +234,16 @@ describe("POST /api/jobs/[id]/run", () => {
       executionId: "exec-2",
       message: "Queued",
     });
-    mockAuditLog.mockResolvedValue(undefined);
+    mockAuditLogFor.mockResolvedValue(undefined);
 
     await POST(createRequest(), createProps("job-2"));
 
-    expect(mockAuditLog).toHaveBeenCalledWith(
-      "user-1",
+    expect(mockAuditLogFor).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: "user-1", authMethod: "session" }),
       "execute",
       "job",
       expect.objectContaining({
+        name: "Shop nightly",
         trigger: "manual",
       }),
       "job-2"
@@ -237,17 +254,63 @@ describe("POST /api/jobs/[id]/run", () => {
     mockGetAuthContext.mockResolvedValue({
       userId: "user-1",
       permissions: ["jobs:execute"],
-      isSuperAdmin: false,
+      isPlatformAdmin: false,
       authMethod: "session",
     });
     mockCheckPermissionWithContext.mockReturnValue(undefined);
-    mockExecuteJob.mockRejectedValue(new Error("Job not found"));
+    mockExecuteJob.mockRejectedValue(new Error("SQLITE_BUSY at /data/dbackup.db"));
 
     const response = await POST(createRequest(), createProps("nonexistent"));
     const body = await response.json();
 
     expect(response.status).toBe(500);
     expect(body.success).toBe(false);
-    expect(body.error).toBe("Job not found");
+    // The detail goes to the log, never to the caller.
+    expect(body.error).toBe("The job could not be started. The log of DBackup has the details.");
+  });
+
+  it("answers 404 for a job the tenant does not hold, like for one that does not exist", async () => {
+    mockGetAuthContext.mockResolvedValue({
+      userId: "user-1",
+      permissions: ["jobs:execute"],
+      isPlatformAdmin: false,
+      authMethod: "session",
+    });
+    mockCheckPermissionWithContext.mockReturnValue(undefined);
+    mockExecuteJob.mockRejectedValue(new NotFoundError("Job", "job-of-another-tenant"));
+
+    const response = await POST(createRequest(), createProps("job-of-another-tenant"));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: "Job not found" });
+    expect(mockAuditLogFor).not.toHaveBeenCalled();
+  });
+
+  describe("locking the backup of the run", () => {
+    const ctx = { userId: "user-1", permissions: ["jobs:execute"], isPlatformAdmin: false, authMethod: "apikey", apiKeyId: "key-1" };
+    const withBody = (body: unknown) => new NextRequest("http://localhost:3000/api/jobs/job-1/run", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    beforeEach(() => {
+      // The real check, against the permissions of the request.
+      mockCheckPermissionWithContext.mockImplementation((context: { permissions: string[] }, permission: string) => {
+        if (!context.permissions.includes(permission)) throw new PermissionError(permission);
+      });
+      mockExecuteJob.mockResolvedValue({ success: true, executionId: "exec-1" });
+    });
+
+    it("locks it for a key that may run the job, like the key of a CI pipeline", async () => {
+      mockGetAuthContext.mockResolvedValue(ctx);
+      expect((await POST(withBody({ lock: true }), createProps())).status).toBe(200);
+      expect(mockCheckPermissionWithContext).not.toHaveBeenCalledWith(ctx, "storage:delete");
+      expect(mockExecuteJob).toHaveBeenLastCalledWith("job-1", expect.anything(), { lock: true });
+
+      mockGetAuthContext.mockResolvedValue(ctx);
+      expect((await POST(withBody({ lock: false }), createProps())).status).toBe(200);
+      expect((await POST(createRequest(), createProps())).status).toBe(200);
+    });
   });
 });

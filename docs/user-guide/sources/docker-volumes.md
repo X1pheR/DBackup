@@ -26,26 +26,33 @@ services:
 A process that can talk to the Docker socket can start containers, and a container can be given access to the whole host. Mount it only if you are comfortable with DBackup having that reach. Connecting over SSH instead does not change this - it moves the same access to the other machine.
 :::
 
+::: info Direct is for platform admins
+**Direct** reaches the Docker of the server DBackup runs on, so only a platform admin, signed in with a session in the home tenant, adds, changes, copies or tests such a source, and nobody else is offered **Direct**. Anyone else opens it read-only and may still pick it in a job. **Over SSH** is open to everyone who may add directory sources. See [Connections to the Server DBackup Runs On](/user-guide/admin/tenants#connections-to-the-server-dbackup-runs-on).
+:::
+
 ## Configuration
 
 | Field | Description | Default | Required |
 | :--- | :--- | :--- | :--- |
-| **Role** | Fixed to Directory Source. A container runtime is somewhere to read data out of, never somewhere to write backups to. | `Directory Source` | - |
-| **Connection Mode** | `Direct` for the host DBackup runs on, `SSH` for another machine | `Direct` | ✅ |
-| **SSH Host / Port** | The machine running Docker (SSH mode only) | `22` | SSH only |
-| **SSH Credential** | `SSH_KEY` [credential profile](/user-guide/security/credential-profiles) | - | SSH only |
-| **Docker socket path** | Path to the daemon socket, as seen from the host DBackup connects to. Leave empty for the default | `/var/run/docker.sock` | ❌ |
-| **Helper image** | Under **Advanced**. Image the volumes are mounted into. Needs a shell, and is never started during a backup. Leave empty for the default | `alpine:latest` | ❌ |
+| **Used as** | Fixed to directory source, in the **Behavior** part. A container runtime is somewhere to read data out of, never somewhere to write backups to. | Directory source | - |
+| **How DBackup connects** | **Direct** for the host DBackup runs on, **Over SSH** for another machine | - | ✅ |
+| **SSH host / Port** | The machine running Docker, in the **SSH server** part (SSH mode only) | `22` | SSH only |
+| **SSH login** | `SSH_KEY` [credential profile](/user-guide/security/credential-profiles) | - | SSH only |
+| **Docker socket** | Path to the daemon socket, as seen from the host DBackup connects to. Leave empty for the default | `/var/run/docker.sock` | ❌ |
+| **Helper image** | In the **Options** part. Image the volumes are mounted into. Needs a shell, and is never started during a backup. Leave empty for the default | `alpine:latest` | ❌ |
 
 ## Setup Guide
 
-1. Go to **Connections** → **Directory Sources** → **Add New** and pick **Docker Volumes**. It is offered here only - a container runtime cannot be a backup destination.
-2. Choose a **Connection Mode**. The rest of the form appears once you have, because the two modes ask for different things.
-3. For **SSH**, pick an `SSH_KEY` credential profile and enter the host. For **Direct**, leave the socket path empty unless it is somewhere unusual.
-4. Click **Test Connection**. It reports the Docker version and how many volumes it can see.
-5. Save, then open or create a job.
-6. Under **Directory Sources**, pick this adapter and click the volume button. It lists the volumes on that host - tick the ones to back up, or use **Every volume on this host** to tick them all. Each ticked volume becomes its own row with its own settings, and a volume created later is not swept in automatically.
-7. Optionally expand a source row to set **Stop containers while reading** and exclude patterns.
+1. Go to **Connections** → **Directory sources** → **New directory source** and pick **Docker Volumes**. It is offered here only - a container runtime cannot be a backup destination.
+2. Pick **Direct** or **Over SSH** under **How DBackup connects**. The parts that depend on it appear once you have, because the two modes ask for different things.
+3. **Over SSH**, enter the host and pick an `SSH_KEY` credential profile under **SSH login** in the **SSH server** part. For **Direct**, leave the socket empty unless it is somewhere unusual.
+4. Click **Test connection**. It reports the Docker version and how many volumes it can see.
+5. Click **Create source**, then open or create a job.
+6. In the **Source** part of the job, add a folder, pick this connection and click the volume button. The volumes are listed by Compose stack, each with the containers that mount it, whether they run and where they mount it. An anonymous volume goes by the container that mounts it, and the volumes no container mounts stay hidden until **Show … not in use**. Each ticked volume becomes its own row with its own settings, and a volume created later is not swept in automatically.
+7. Beside the list, **What the job reads** shows the order the job reads the ticked volumes in and which containers stop for each. **Stop containers while reading** on top of it applies to the volumes you add, while the ones already in the job keep their own setting.
+8. Optionally expand a source row to change **Stop containers while reading** for that volume and to set exclude patterns.
+
+The sizes in the list come from `docker system df` and show up a moment after the volumes, since Docker measures every volume to answer. DBackup keeps one measurement for ten minutes.
 
 ## How It Works
 
@@ -55,20 +62,31 @@ A volume cannot be read from outside a container, so DBackup mounts the ones it 
 
 **Stopping is per source and optional.** With it off, the volume is read while it is being written to, which makes the backup exactly as consistent as one taken during a power cut - fine for uploads or static files, not for a database.
 
+**DBackup's own container is never stopped.** Its stop would end the run and leave DBackup down. Without SSH, a volume the container of DBackup holds, like `socket-bridge` in the [setup below](#the-socket-is-not-readable), is refused while **Stop containers while reading** is on, so turn it off for that source. When DBackup runs in a container the Docker host does not list, a source without SSH that would stop containers is refused as well.
+
+**A source names one volume.** A path that is no Docker volume name, like `/etc`, is refused when the job is saved and again before a run, since Docker would read it as a folder of its host.
+
 **If a run is killed** while containers are down - the process is force-terminated, the machine reboots - the next run finds what it left behind and starts them again, and says which containers those were. That state is written onto the Docker host itself rather than kept in memory, which is what makes the recovery possible at all.
 
 **The run history shows all of it**: which containers were stopped and started again, which helper container the volume was read through and from which image, and - when a source is set not to stop its containers - that the resulting backup is crash-consistent rather than clean.
 
-Permissions and owners are carried into the backup and put back on restore. Symbolic links are recorded in the backup but are not written back into a volume - see [Known limitations](#known-limitations).
+Permissions and owners are carried into the backup and put back on restore. The owners go back only into the volume the backup was read from, any other volume gets the permission bits alone, and setuid, setgid and sticky are never restored. Symbolic links are recorded in the backup but are not written back into a volume - see [Known limitations](#known-limitations).
 
 ## Restoring
 
-Restore a volume from **Storage** → the backup file → **Restore**, choosing this adapter as the target. The volume button lists what is on the host so you can pick one, and typing a name that does not exist yet is equally valid.
+Restore a volume from **Storage** → the backup file → **Restore**, choosing this adapter as the target. The volume button lists what is on the host so you can pick one, and typing a name that does not exist yet is equally valid. A target without a volume, `/` or nothing, is refused.
 
 - **Same name**: the volume is **emptied completely** before the backup is written into it, so the result is the backup's state and not a mixture of two. The restore screen marks an existing volume as `Exists` and says so.
 - **New name**: the volume is created.
 
-Containers using the target are always stopped for a restore, whatever the job's own setting says, and started again afterwards.
+Containers using the target are always stopped for a restore, whatever the job's own setting says, and started again afterwards. Without SSH, a volume DBackup's own container holds is refused, since the restore would have to stop DBackup itself.
+
+Since a restore empties the volume it writes into, who may pick the target is limited:
+
+- **Without SSH** the connection reaches the Docker of the server DBackup runs on, so only a platform admin signed in with a session restores into it, back to where the backup came from as well.
+- **Over SSH** anyone who may restore writes the backup back into the volume it was read from. Another volume of that Docker host takes the right to change the connection (`destinations:write`) in its tenant.
+- **A volume DBackup's own container keeps its database, certificates, temporary files or configuration backups in** is refused to everyone without SSH, a platform admin too, the same as a backup refuses to read it.
+- **A volume that holds the folder of a Local Filesystem destination shared with customers** is refused the same way, since it holds the backups of every customer of that destination.
 
 ## Known limitations
 
@@ -80,7 +98,7 @@ Containers using the target are always stopped for a restore, whatever the job's
 | Extended attributes and ACLs are not preserved | On SELinux hosts, labels have to be reapplied with `restorecon` after a restore. |
 | Hard links, device nodes and sockets are not backed up | They are reported as failures in the run, so the backup is honestly incomplete rather than quietly so. |
 | Incremental backups save storage but not transfer | The volume arrives as one stream, so unchanged files still travel; they are simply not stored again. |
-| A restore writes file by file | Reading a volume is one stream, but putting it back is one request per file. Several run at once - see **Parallel Transfers** on the connection - though a volume with many small files still restores considerably more slowly than it was read. Over SSH without socket forwarding it is slower again, because each request starts a Docker CLI process on the target. |
+| A restore writes file by file | Reading a volume is one stream, but putting it back is one request per file. Several run at once - see **Parallel transfers** in the **Speed** part of the connection - though a volume with many small files still restores considerably more slowly than it was read. Over SSH without socket forwarding it is slower again, because each request starts a Docker CLI process on the target. |
 
 ## Troubleshooting
 
@@ -99,7 +117,35 @@ connect EACCES /var/run/docker.sock. The Docker socket exists but is not readabl
 by the user DBackup runs as.
 ```
 
-**Solution:** The socket is owned by the `docker` group. Either run the DBackup container with that group, or adjust the socket's permissions on the host.
+**Solution:** On most hosts the socket belongs to the `docker` group while DBackup runs as `1001:1001`. Read that group's ID on the Docker host and start DBackup with it as `PGID`:
+
+```bash
+getent group docker | cut -d: -f3
+# 988
+```
+
+```yaml
+services:
+  dbackup:
+    environment:
+      - PGID=988
+```
+
+`group_add` has no effect here, and `user:` breaks the container. DBackup starts as root and drops to `PUID:PGID` itself, which clears every supplementary group, and with `user:` set it cannot drop privileges at all.
+
+A socket owned by `root:root` means the host has no `docker` group. Create one and restart the daemon, or put a bridge in front of the socket that DBackup is allowed to read:
+
+```yaml
+services:
+  docker-socket:
+    image: alpine/socat
+    command: UNIX-LISTEN:/shared/docker.sock,fork,mode=666 UNIX-CONNECT:/var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - socket-bridge:/shared
+```
+
+DBackup mounts `socket-bridge:/shared` as well and takes `/shared/docker.sock` as its **Docker socket**. The bridge forwards the whole API, so every container sharing that volume gains the same reach as one holding the socket itself.
 
 ### The helper image cannot be created
 

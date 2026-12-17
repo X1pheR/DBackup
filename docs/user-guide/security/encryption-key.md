@@ -22,7 +22,7 @@ The `ENCRYPTION_KEY` protects **credentials in the database**. [Encryption Profi
 openssl rand -hex 32
 ```
 
-This produces a 64-character hex string (256-bit key). Set it as an environment variable:
+This produces a 64-character hex string (256-bit key). DBackup checks the key when it starts and refuses to start with any other length or with a character other than 0-9 and a-f. Set it as an environment variable:
 
 ```bash
 ENCRYPTION_KEY="a3f8c1d2e4b5..."
@@ -72,7 +72,7 @@ Mismatched key + database = all credentials broken. The fix is to set the correc
 
 DBackup does not currently support in-place key rotation (re-encrypting all data with a new key). To rotate:
 
-1. Export your configuration via **Settings → Config Backup**
+1. Back up your configuration via **Settings → Configuration backup**
 2. Spin up a fresh instance with a new `ENCRYPTION_KEY`
 3. Re-import the config - credentials will need to be re-entered manually since they were encrypted with the old key
 

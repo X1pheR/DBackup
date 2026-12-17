@@ -1,32 +1,55 @@
-import { getUserPermissions } from "@/lib/auth/access-control";
+import type { Metadata } from "next";
+import { getViewer, getUserPermissions } from "@/lib/auth/access-control";
+import { redirectWithoutTenant } from "@/app/dashboard/no-tenant-redirect";
 import { PERMISSIONS } from "@/lib/auth/permissions";
 import { getAdapterOptions } from "@/lib/adapters/dto";
+import { connectionOptions } from "@/services/sharing/connection-options";
 import { getEncryptionProfiles } from "@/app/actions/backup/encryption";
+import { getTablePreferences, getViewMode } from "@/services/user/preference-service";
+import { JOBS_PAGE_ID, JOBS_TABLE_ID } from "@/components/dashboard/jobs/job-tables";
+import { TenantKeyed } from "@/components/tenant/tenant-keyed";
 import { JobsClient } from "./jobs-client";
-import type { EncryptionOption } from "@/components/dashboard/jobs/job-form";
+
+/** The name of the browser tab, which the root layout ends with the name of the instance. */
+export const metadata: Metadata = { title: "Jobs" };
 
 export default async function JobsPage() {
-    const permissions = await getUserPermissions();
-    const canManage = permissions.includes(PERMISSIONS.JOBS.WRITE);
-    const canExecute = permissions.includes(PERMISSIONS.JOBS.EXECUTE);
+    await redirectWithoutTenant();
+    const [permissions, user] = await Promise.all([getUserPermissions(), getViewer()]);
 
-    const [sources, destinations, notificationChannels, encRes] = await Promise.all([
+    // The key list goes through its Server Action, which checks who may read the Vault.
+    const [sources, destinations, notificationChannels, keys, layouts, savedView] = await Promise.all([
         getAdapterOptions("database"),
-        getAdapterOptions("storage"),
-        getAdapterOptions("notification"),
+        // The destinations and channels other tenants share with this one too.
+        connectionOptions("storage"),
+        connectionOptions("notification"),
         getEncryptionProfiles(),
+        user ? getTablePreferences(user.id, [JOBS_TABLE_ID]) : Promise.resolve({} as Awaited<ReturnType<typeof getTablePreferences>>),
+        user ? getViewMode(user.id, JOBS_PAGE_ID) : Promise.resolve(null),
     ]);
-    const encryptionProfiles: EncryptionOption[] =
-        encRes.success && encRes.data ? encRes.data.map((p: { id: string; name: string }) => ({ id: p.id, name: p.name })) : [];
 
     return (
-        <JobsClient
-            canManage={canManage}
-            canExecute={canExecute}
-            sources={sources}
-            destinations={destinations}
-            notificationChannels={notificationChannels}
-            encryptionProfiles={encryptionProfiles}
-        />
+        <div className="space-y-4 md:space-y-6">
+            {/* The header bar already names the page in its breadcrumb. */}
+            <h1 className="sr-only">Jobs</h1>
+            <TenantKeyed>
+                <JobsClient
+                    canManage={permissions.includes(PERMISSIONS.JOBS.WRITE)}
+                    canExecute={permissions.includes(PERMISSIONS.JOBS.EXECUTE)}
+                    canViewHistory={permissions.includes(PERMISSIONS.HISTORY.READ)}
+                    canViewStorage={permissions.includes(PERMISSIONS.STORAGE.READ)}
+                    sources={sources}
+                    destinations={destinations}
+                    notificationChannels={notificationChannels}
+                    encryptionProfiles={
+                        keys.success && keys.data
+                            ? keys.data.map((profile) => ({ id: profile.id, name: profile.name, description: profile.description, jobCount: profile._count.jobs }))
+                            : []
+                    }
+                    initialLayout={layouts[JOBS_TABLE_ID] ?? null}
+                    initialView={savedView ?? "table"}
+                />
+            </TenantKeyed>
+        </div>
     );
 }

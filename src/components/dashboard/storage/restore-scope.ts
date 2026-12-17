@@ -2,7 +2,7 @@
  * Restore scope - which half of a backup a restore should touch.
  *
  * A manifest v2 archive can hold databases and directory sources at once. Restoring both
- * is rarely what someone wants when they came for one of them, so the Storage Explorer
+ * is rarely what someone wants when they came for one of them, so the Backups page
  * asks up front and passes the answer to the restore page as a URL parameter. Everything
  * here is pure so the rules can be tested without rendering either side.
  */
@@ -50,4 +50,27 @@ export function parseRestoreScope(param: string | null | undefined): {
         wantsDatabases: scope !== "files",
         wantsFiles: scope !== "databases",
     };
+}
+
+/** A backup the restore page opens. */
+export interface RestoreTarget {
+    destinationId: string;
+    /** The file as `encodeUrlPayload` packs it. */
+    file: string;
+    /**
+     * The tenant the backup belongs to. A customer's backup on a destination another tenant shares
+     * belongs to the customer, not to the tenant of the destination, which All tenants would open.
+     */
+    tenantId?: string | null;
+    mode?: string | null;
+    /** The only databases ticked. */
+    pick?: string[];
+}
+
+/** The address of the restore page for a backup. */
+export function restoreHref({ destinationId, file, tenantId, mode, pick = [] }: RestoreTarget): string {
+    const scope = mode && mode !== "all" ? `&mode=${encodeURIComponent(mode)}` : "";
+    const picks = pick.map((name) => `&pick=${encodeURIComponent(name)}`).join("");
+    const tenant = tenantId ? `&tenant=${encodeURIComponent(tenantId)}` : "";
+    return `/dashboard/backups/restore?destinationId=${encodeURIComponent(destinationId)}&file=${encodeURIComponent(file)}${scope}${picks}${tenant}`;
 }

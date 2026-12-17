@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { unauthorized } from "@/lib/server/unauthorized";
 import { headers } from "next/headers";
 import { getAuthContext, checkPermissionWithContext } from "@/lib/auth/access-control";
 import { PERMISSIONS } from "@/lib/auth/permissions";
+import { logger } from "@/lib/logging/logger";
+import { PermissionError, wrapError } from "@/lib/logging/errors";
 import { getNotificationLogById } from "@/services/notifications/notification-log-service";
+import { logViewOf } from "@/services/audit/log-reach";
+
+const log = logger.child({ route: "notification-logs/[id]" });
 
 export async function GET(
   _req: NextRequest,
@@ -10,14 +16,14 @@ export async function GET(
 ) {
   const ctx = await getAuthContext(await headers());
   if (!ctx) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorized();
   }
 
   try {
     checkPermissionWithContext(ctx, PERMISSIONS.HISTORY.READ);
 
     const { id } = await params;
-    const entry = await getNotificationLogById(id);
+    const entry = await getNotificationLogById(id, await logViewOf(ctx));
 
     if (!entry) {
       return NextResponse.json(
@@ -27,7 +33,11 @@ export async function GET(
     }
 
     return NextResponse.json(entry);
-  } catch (_error) {
+  } catch (error: unknown) {
+    if (error instanceof PermissionError) {
+      return NextResponse.json({ error: error.message }, { status: 403 });
+    }
+    log.error("Failed to fetch notification log", {}, wrapError(error));
     return NextResponse.json(
       { error: "Failed to fetch notification log" },
       { status: 500 }

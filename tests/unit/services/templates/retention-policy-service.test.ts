@@ -18,7 +18,6 @@ import {
   createRetentionPolicy,
   updateRetentionPolicy,
   setDefaultRetentionPolicy,
-  unsetDefaultRetentionPolicy,
   deleteRetentionPolicy,
   parseRetentionPolicyConfig,
 } from "@/services/templates/retention-policy-service";
@@ -31,6 +30,7 @@ const makePolicy = (overrides: object = {}) => ({
   description: null,
   config: JSON.stringify({ mode: "SIMPLE", simple: { keepCount: 7 } }),
   isDefault: false,
+  isSystem: false,
   jobDestinations: [],
   adapterConfigs: [],
   createdAt: new Date(),
@@ -58,6 +58,7 @@ describe("RetentionPolicyService", () => {
       const result = await getRetentionPolicies();
 
       expect(prismaMock.retentionPolicy.findMany).toHaveBeenCalledWith({
+        include: { _count: { select: { jobDestinations: true } } },
         orderBy: { name: "asc" },
       });
       expect(result).toHaveLength(2);
@@ -90,7 +91,7 @@ describe("RetentionPolicyService", () => {
 
   describe("createRetentionPolicy", () => {
     it("creates a new policy successfully", async () => {
-      prismaMock.retentionPolicy.findUnique.mockResolvedValue(null);
+      prismaMock.retentionPolicy.findFirst.mockResolvedValue(null);
       const created = makePolicy({ name: "New" });
       prismaMock.retentionPolicy.create.mockResolvedValue(created as any);
 
@@ -104,17 +105,20 @@ describe("RetentionPolicyService", () => {
     });
 
     it("throws ServiceError when a policy with the same name already exists", async () => {
-      prismaMock.retentionPolicy.findUnique.mockResolvedValue(
+      // A name is unique per tenant, so the lookup by name is a findFirst the tenant filter narrows.
+      prismaMock.retentionPolicy.findFirst.mockResolvedValue(
         makePolicy() as any
       );
 
       await expect(
         createRetentionPolicy({ name: "Keep 7", config: simpleConfig })
       ).rejects.toBeInstanceOf(ServiceError);
+      expect(prismaMock.retentionPolicy.findFirst).toHaveBeenCalledWith({ where: { name: "Keep 7" } });
+      expect(prismaMock.retentionPolicy.create).not.toHaveBeenCalled();
     });
 
     it("stores an hourly tier", async () => {
-      prismaMock.retentionPolicy.findUnique.mockResolvedValue(null);
+      prismaMock.retentionPolicy.findFirst.mockResolvedValue(null);
       prismaMock.retentionPolicy.create.mockResolvedValue(makePolicy() as any);
 
       await createRetentionPolicy({
@@ -129,7 +133,7 @@ describe("RetentionPolicyService", () => {
     });
 
     it("rejects a config with a negative tier instead of storing it", async () => {
-      prismaMock.retentionPolicy.findUnique.mockResolvedValue(null);
+      prismaMock.retentionPolicy.findFirst.mockResolvedValue(null);
 
       await expect(
         createRetentionPolicy({
@@ -142,7 +146,7 @@ describe("RetentionPolicyService", () => {
     });
 
     it("clears previous default when isDefault is true", async () => {
-      prismaMock.retentionPolicy.findUnique.mockResolvedValue(null);
+      prismaMock.retentionPolicy.findFirst.mockResolvedValue(null);
       prismaMock.retentionPolicy.updateMany.mockResolvedValue({ count: 1 });
       prismaMock.retentionPolicy.create.mockResolvedValue(
         makePolicy({ isDefault: true }) as any
@@ -165,9 +169,8 @@ describe("RetentionPolicyService", () => {
 
   describe("updateRetentionPolicy", () => {
     it("updates an existing policy successfully", async () => {
-      prismaMock.retentionPolicy.findUnique
-        .mockResolvedValueOnce(makePolicy() as any) // existence check
-        .mockResolvedValueOnce(null); // name-collision check - no conflict
+      prismaMock.retentionPolicy.findUnique.mockResolvedValueOnce(makePolicy() as any); // existence check
+      prismaMock.retentionPolicy.findFirst.mockResolvedValueOnce(null); // name-collision check - no conflict
       const updated = makePolicy({ name: "Updated" });
       prismaMock.retentionPolicy.update.mockResolvedValue(updated as any);
 
@@ -189,13 +192,14 @@ describe("RetentionPolicyService", () => {
 
     it("throws ServiceError when renaming to an already used name", async () => {
       const policy = makePolicy({ name: "OldName" });
-      prismaMock.retentionPolicy.findUnique
-        .mockResolvedValueOnce(policy as any)
-        .mockResolvedValueOnce(makePolicy({ name: "Taken" }) as any);
+      prismaMock.retentionPolicy.findUnique.mockResolvedValueOnce(policy as any); // existence check
+      prismaMock.retentionPolicy.findFirst.mockResolvedValueOnce(makePolicy({ name: "Taken" }) as any); // name-collision check
 
       await expect(
         updateRetentionPolicy("pol-1", { name: "Taken" })
       ).rejects.toBeInstanceOf(ServiceError);
+      expect(prismaMock.retentionPolicy.findFirst).toHaveBeenCalledWith({ where: { name: "Taken" } });
+      expect(prismaMock.retentionPolicy.update).not.toHaveBeenCalled();
     });
 
     it("clears previous default when isDefault is set to true", async () => {
@@ -267,19 +271,6 @@ describe("RetentionPolicyService", () => {
     });
   });
 
-  describe("unsetDefaultRetentionPolicy", () => {
-    it("clears the default flag from all policies", async () => {
-      prismaMock.retentionPolicy.updateMany.mockResolvedValue({ count: 1 });
-
-      await unsetDefaultRetentionPolicy();
-
-      expect(prismaMock.retentionPolicy.updateMany).toHaveBeenCalledWith({
-        where: { isDefault: true },
-        data: { isDefault: false },
-      });
-    });
-  });
-
   // ── Delete ───────────────────────────────────────────────────
 
   describe("deleteRetentionPolicy", () => {
@@ -315,6 +306,39 @@ describe("RetentionPolicyService", () => {
       await expect(deleteRetentionPolicy("pol-1")).rejects.toBeInstanceOf(
         ServiceError
       );
+    });
+
+    it("names the destinations and the connections that still hold a policy", async () => {
+      prismaMock.retentionPolicy.findUnique.mockResolvedValue(
+        makePolicy({ jobDestinations: [{ id: "d1" }, { id: "d2" }], adapterConfigs: [{ id: "c1" }] }) as any
+      );
+
+      await expect(deleteRetentionPolicy("pol-1")).rejects.toThrow(
+        '"Keep 7" is still used by 2 destinations of jobs and 1 connection that starts new jobs with it.'
+      );
+    });
+
+    it("keeps the default policy, since the destinations following it would silently keep every backup", async () => {
+      prismaMock.retentionPolicy.findUnique.mockResolvedValue(makePolicy({ isDefault: true }) as any);
+
+      await expect(deleteRetentionPolicy("pol-1")).rejects.toThrow("Make another policy the default first");
+      expect(prismaMock.retentionPolicy.delete).not.toHaveBeenCalled();
+    });
+
+    it("keeps a built-in policy, which can only be edited", async () => {
+      prismaMock.retentionPolicy.findUnique.mockResolvedValue(makePolicy({ isSystem: true }) as any);
+
+      await expect(deleteRetentionPolicy("pol-1")).rejects.toThrow("It can be edited but not deleted");
+      expect(prismaMock.retentionPolicy.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("unsetting the default", () => {
+    it("refuses to leave the default without a successor", async () => {
+      prismaMock.retentionPolicy.findUnique.mockResolvedValue(makePolicy({ isDefault: true }) as any);
+
+      await expect(updateRetentionPolicy("pol-1", { isDefault: false })).rejects.toThrow("Make another policy the default instead");
+      expect(prismaMock.retentionPolicy.update).not.toHaveBeenCalled();
     });
   });
 

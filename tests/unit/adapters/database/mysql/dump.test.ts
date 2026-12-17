@@ -2,13 +2,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // --- Hoisted mocks: only the filesystem and TAR packing, never the transport ---
 
-const { mockGetDatabases, mockCreateMultiDbTar, mockCreateTempDir, mockCleanupTempDir, mockFsStat } =
+const { mockGetDatabases, mockCreateMultiDbTar, mockCreateTempDir, mockCleanupTempDir, mockFsStat, mockAppendFile } =
     vi.hoisted(() => ({
         mockGetDatabases: vi.fn(),
         mockCreateMultiDbTar: vi.fn(),
         mockCreateTempDir: vi.fn(),
         mockCleanupTempDir: vi.fn(),
         mockFsStat: vi.fn(),
+        mockAppendFile: vi.fn(),
     }));
 
 vi.mock("@/lib/adapters/database/mysql/connection", () => ({
@@ -23,8 +24,9 @@ vi.mock("@/lib/adapters/database/common/tar-utils", () => ({
 }));
 
 vi.mock("fs/promises", () => ({
-    default: { stat: (...args: unknown[]) => mockFsStat(...args) },
+    default: { stat: (...args: unknown[]) => mockFsStat(...args), appendFile: (...args: unknown[]) => mockAppendFile(...args) },
     stat: (...args: unknown[]) => mockFsStat(...args),
+    appendFile: (...args: unknown[]) => mockAppendFile(...args),
 }));
 
 vi.mock("fs", async (importOriginal) => {
@@ -43,6 +45,7 @@ import { createFakeHost, type FakeHost } from "@/lib/testing/fake-host";
 import { dump, dumpOne } from "@/lib/adapters/database/mysql/dump";
 import type { HostKind } from "@/lib/transport/types";
 import type { MySQLConfig } from "@/lib/adapters/definitions";
+import { clientHost, statements } from "./client-help";
 
 const baseConfig = {
     host: "db.internal",
@@ -138,6 +141,77 @@ describe.each<HostKind>(["direct", "ssh"])("MySQL dump over a %s host", (kind) =
 
         expect(host.calls.spawn[0]).toContain("--single-transaction");
         expect(host.calls.spawn[0]).toContain("--quick");
+    });
+
+    it("asks for a snapshot, the routines and the events by default", async () => {
+        const host = dumpHost(kind);
+        await dump(baseConfig, "/tmp/out.sql", host);
+
+        expect(host.calls.spawn[0]).toEqual(expect.arrayContaining(["--single-transaction", "--routines", "--events"]));
+        expect(host.calls.spawn[0]).not.toContain("--set-gtid-purged=OFF");
+    });
+
+    it("leaves out the events the login may not read, with a warning instead of a failed dump", async () => {
+        const host = createFakeHost({
+            kind,
+            onExec: (argv) => (argv.at(-1) === "SHOW EVENTS"
+                ? { code: 1, stderr: "ERROR 1044 (42000) at line 1: Access denied for user 'root'@'%' to database 'shop'" }
+                : undefined),
+        });
+        const onLog = vi.fn();
+        const result = await dump(baseConfig, "/tmp/out.sql", host, onLog);
+
+        expect(result.success).toBe(true);
+        expect(host.calls.spawn[0]).not.toContain("--events");
+        expect(host.calls.spawn[0]).toContain("--routines");
+        expect(onLog.mock.calls.some(([message, level]) => level === "warning" && String(message).includes("Events of shop left out"))).toBe(true);
+    });
+
+    it("turns off the GTID set for MySQL's own mysqldump only", async () => {
+        const mysql = createFakeHost({
+            kind,
+            onWhich: (candidates) => (candidates.includes("mysqldump") ? "mysqldump" : undefined),
+            onExec: (argv) => (argv[1] === "--version" ? { stdout: "mysqldump  Ver 8.0.46 for Linux on aarch64 (MySQL Community Server - GPL)" } : undefined),
+        });
+        const mariadb = createFakeHost({
+            kind,
+            onExec: (argv) => (argv[1] === "--version" ? { stdout: "mariadb-dump  Ver 10.19 Distrib 10.11.18-MariaDB" } : undefined),
+        });
+
+        await dump(baseConfig, "/tmp/out.sql", mysql);
+        await dump(baseConfig, "/tmp/out.sql", mariadb);
+
+        expect(mysql.calls.spawn[0]).toContain("--set-gtid-purged=OFF");
+        expect(mariadb.calls.spawn[0]).not.toContain("--set-gtid-purged=OFF");
+    });
+
+    it("writes the routines of MySQL 26 itself, since MariaDB's dump tool asks that server for packages (#203)", async () => {
+        const host = clientHost({
+            kind,
+            onExec: (argv) => {
+                const sql = argv.at(-1) ?? "";
+                if (sql.includes("ROUTINE_DEFINITION IS NULL")) return { stdout: "" };
+                if (sql.includes("information_schema.ROUTINES")) return { stdout: "PROCEDURE\tmark_paid\n" };
+                if (sql.startsWith("SHOW CREATE")) return { stdout: "mark_paid\t\tCREATE PROCEDURE `mark_paid`() SELECT 1\tutf8mb4\tutf8mb4_0900_ai_ci\tutf8mb4_unicode_ci\n" };
+                return undefined;
+            },
+        });
+        const onLog = vi.fn();
+        await dump({ ...baseConfig, detectedVersion: "26.10.0" } as never, "/tmp/out.sql", host, onLog);
+
+        expect(host.calls.spawn[0]).not.toContain("--routines");
+        expect(host.calls.spawn[0]).toContain("--events");
+        expect(mockAppendFile).toHaveBeenCalledWith("/tmp/out.sql", expect.stringContaining("DELIMITER ;;\nCREATE PROCEDURE `mark_paid`() SELECT 1 ;;"));
+        expect(onLog.mock.calls.some(([message]) => String(message).includes("Stored procedures and functions of shop written by DBackup (1)"))).toBe(true);
+    });
+
+    it("leaves the routines of MySQL 26 out when the source turned them off", async () => {
+        const host = clientHost({ kind });
+        await dump({ ...baseConfig, detectedVersion: "26.10.0", routines: false } as never, "/tmp/out.sql", host);
+
+        expect(host.calls.spawn[0]).not.toContain("--routines");
+        expect(statements(host).some((argv) => String(argv.at(-1)).startsWith("SHOW CREATE"))).toBe(false);
+        expect(mockAppendFile).not.toHaveBeenCalled();
     });
 
     it("fails when the dump file ends up empty", async () => {

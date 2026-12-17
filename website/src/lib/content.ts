@@ -1,75 +1,34 @@
-export const TAGLINE =
-  "Self-hosted backup automation for databases and files, with encryption, compression, and smart retention.";
+import type { MessageKey } from "@/i18n/translate";
 
 export const GITHUB_REPO = "Skyfay/DBackup";
 export const DOCS_URL = "https://docs.dbackup.app";
 export const API_DOCS_URL = "https://api.dbackup.app";
 export const DISCORD_URL = "https://discord.com/invite/YvgPyky";
-export const GETTING_STARTED_URL = `${DOCS_URL}/user-guide/getting-started`;
-
-export const STATS = [
-  { value: "9", label: "Database Engines" },
-  { value: "14", label: "Storage Adapters" },
-  { value: "9", label: "Notification Channels" },
-  { value: "GPL-3.0", label: "Open Source" },
-];
-
-export const FEATURES = [
-  {
-    title: "Database Backup",
-    description:
-      "9 database engines, selective per-database backup, multi-database jobs with a unified TAR format, AES-256-GCM encryption, GZIP/Brotli compression, and SSH remote execution.",
-  },
-  {
-    title: "File & Folder Backup",
-    description:
-      "An application's config and data directories in the same job as its database, with a folder tree picker, reusable exclude presets, incremental chains, Docker volumes, and VSS shadow copies on SMB.",
-  },
-  {
-    title: "Storage & Destinations",
-    description:
-      "14 storage adapters, usable as backup destinations or as directory sources, multi-destination jobs for redundancy, a Storage Explorer, and alerts for usage spikes or missing backups.",
-  },
-  {
-    title: "Restore & Recovery",
-    description:
-      "Restore a whole backup, a single database, or a single file - fetching just that file's bytes instead of the whole archive - plus integrity verification and a Recovery Kit for restoring without DBackup itself.",
-  },
-  {
-    title: "Monitoring & Visibility",
-    description:
-      "Live progress tracking, an interactive dashboard, a GitHub-style backup calendar, a Database Explorer, and full execution history.",
-  },
-  {
-    title: "Notifications",
-    description:
-      "9 notification channels, per-job notification settings, system event notifications, and configurable reminder intervals.",
-  },
-  {
-    title: "Scheduling & Retention",
-    description:
-      "Cron-based scheduling with a visual picker, reusable GFS retention policy templates, naming templates, and automated config backups.",
-  },
-  {
-    title: "Access Control & Security",
-    description:
-      "SSO/OIDC, RBAC with granular permissions, 2FA and passkeys, a credential vault, and HTTPS by default.",
-  },
-  {
-    title: "API & Automation",
-    description:
-      "A full REST API, fine-grained API keys with expiration, and ready-made cURL, Bash, and Ansible examples.",
-  },
-  {
-    title: "Designed for Simplicity",
-    description:
-      "Configure almost everything from the UI instead of environment variables - a guided setup for beginners, deep configurability for power users.",
-  },
-];
+export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
+export const SPONSOR_URL = "https://github.com/sponsors/Skyfay";
+export const CHANGELOG_URL = `${DOCS_URL}/changelog`;
+export const ARCHIVE_FORMAT_URL = `${DOCS_URL}/developer-guide/reference/archive-format`;
+export const TENANTS_GUIDE_URL = `${DOCS_URL}/user-guide/admin/tenants`;
 
 export interface AdapterItem {
   id: string;
+  /** The name of the product, the same in every language. */
   label: string;
+  /** A name that is not a product and reads differently in every language. */
+  labelKey?: MessageKey;
+  beta?: true;
+  /** A storage adapter that files are read from but backups are never written to. */
+  sourceOnly?: true;
+}
+
+/** The name of an adapter in the language of the page. */
+export function adapterName(item: AdapterItem, t: (key: MessageKey) => string): string {
+  return item.labelKey ? t(item.labelKey) : item.label;
+}
+
+/** The name of an adapter with "(Beta)" behind it while it is in beta. */
+export function adapterLabel(item: AdapterItem, t: (key: MessageKey) => string): string {
+  return item.beta ? `${adapterName(item, t)} (${t("adapters.beta")})` : adapterName(item, t);
 }
 
 export const DATABASES: AdapterItem[] = [
@@ -81,14 +40,15 @@ export const DATABASES: AdapterItem[] = [
   { id: "redis", label: "Redis" },
   { id: "valkey", label: "Valkey" },
   { id: "mssql", label: "Microsoft SQL Server" },
-  { id: "azure-sql", label: "Azure SQL Database (Beta)" },
-  { id: "firebird", label: "Firebird (Beta)" },
+  { id: "azure-sql", label: "Azure SQL Database", beta: true },
+  { id: "cloudflare-d1", label: "Cloudflare D1", beta: true },
+  { id: "firebird", label: "Firebird", beta: true },
 ];
 
 export const STORAGE_ADAPTERS: AdapterItem[] = [
-  { id: "local-filesystem", label: "Local Filesystem" },
+  { id: "local-filesystem", label: "Local Filesystem", labelKey: "adapters.localFilesystem" },
   { id: "s3-aws", label: "Amazon S3" },
-  { id: "s3-generic", label: "S3 Compatible" },
+  { id: "s3-generic", label: "S3 Compatible", labelKey: "adapters.s3Compatible" },
   { id: "s3-r2", label: "Cloudflare R2" },
   { id: "s3-hetzner", label: "Hetzner Object Storage" },
   { id: "google-drive", label: "Google Drive" },
@@ -99,8 +59,11 @@ export const STORAGE_ADAPTERS: AdapterItem[] = [
   { id: "webdav", label: "WebDAV" },
   { id: "smb", label: "SMB/Samba" },
   { id: "rsync", label: "Rsync" },
-  { id: "docker-volume", label: "Docker Volumes (Beta)" },
+  { id: "docker-volume", label: "Docker Volumes", labelKey: "adapters.dockerVolumes", beta: true, sourceOnly: true },
 ];
+
+/** The storage adapters a backup can be written to. */
+export const DESTINATION_COUNT = STORAGE_ADAPTERS.filter((item) => !item.sourceOnly).length;
 
 export const NOTIFICATION_CHANNELS: AdapterItem[] = [
   { id: "discord", label: "Discord" },
@@ -109,65 +72,21 @@ export const NOTIFICATION_CHANNELS: AdapterItem[] = [
   { id: "telegram", label: "Telegram" },
   { id: "gotify", label: "Gotify" },
   { id: "ntfy", label: "ntfy" },
+  { id: "pushover", label: "Pushover" },
   { id: "generic-webhook", label: "Webhook" },
   { id: "twilio-sms", label: "SMS (Twilio)" },
-  { id: "email", label: "Email (SMTP)" },
+  { id: "email", label: "Email (SMTP)", labelKey: "adapters.email" },
 ];
 
-export const QUICK_START_SNIPPET = `# docker-compose.yml
-services:
-  dbackup:
-    image: skyfay/dbackup:latest
-    container_name: dbackup
-    restart: always
-    ports:
-      - "3000:3000"
-    environment:
-      - ENCRYPTION_KEY=       # openssl rand -hex 32
-      - BETTER_AUTH_URL=https://localhost:3000
-      - BETTER_AUTH_SECRET=   # openssl rand -base64 32
-    volumes:
-      - ./data:/data
-      - ./backups:/backups`;
-
-export const FAQS = [
-  {
-    question: "What happens if DBackup becomes unavailable - can I still restore?",
-    answer:
-      "Yes. Every backup is a standard database dump encrypted with open AES-256-GCM. With the key from your Recovery Kit and a standalone Node.js script, you can decrypt and restore without DBackup running at all.",
-  },
-  {
-    question: "Which databases are supported?",
-    answer:
-      "MySQL, MariaDB, PostgreSQL, MongoDB, SQLite, Redis, Valkey, Microsoft SQL Server, Azure SQL Database (beta), and Firebird (beta), with more engines added regularly.",
-  },
-  {
-    question: "Can DBackup back up files and folders, not just databases?",
-    answer:
-      "Yes. Any storage adapter can serve as a directory source - local paths, SFTP, SMB, FTP, WebDAV, S3, Google Drive, Dropbox, OneDrive, rsync over SSH, or Docker volumes read through the daemon. Files and databases can share one job, so the dump and the data directory that belongs to it land in the same archive and the same restore point. There is no agent to install: DBackup reads whatever those protocols reach. That agentless design is also its limit - a full run pulls the tree to the DBackup host and stages it there before packing, so it wants roughly twice the source size in free space and every byte crosses the network twice. It is built for the files that belong to the applications you already back up databases for, not for bulk media libraries; for those, restic or Borg run on the machine itself and are the better tool.",
-  },
-  {
-    question: "Can DBackup back up Docker volumes?",
-    answer:
-      "Yes, currently in beta. Pick the volumes from a list of what the Docker daemon can see, locally through its socket or on another host over SSH, and DBackup mounts them into a short-lived helper container to read them. Containers holding a selected volume are stopped for the read and started again right afterwards, per volume rather than for the whole job, and you can switch that off for data that is safe to copy live. Restoring goes back into the same volume or into a new one, though directory permissions and empty directories are not carried back yet, which is what keeps it in beta.",
-  },
-  {
-    question: "Does DBackup deduplicate like restic or Borg?",
-    answer:
-      "Not globally, and that is a deliberate trade. Incremental backups store whole changed files and reference unchanged ones in earlier archives of the same chain, so every archive stays a plain TAR you can open with tar -xf or a documented format one Node.js script reads. A chunk store would save more space but would make the backup a repository only its own tool can open - which is the lock-in DBackup exists to avoid.",
-  },
-  {
-    question: "Is there a hosted or cloud version?",
-    answer:
-      "No. DBackup is self-hosted only, distributed as a single Docker image you run on your own infrastructure.",
-  },
-  {
-    question: "What license is DBackup released under?",
-    answer: "GPL-3.0. The source code is fully open and available on GitHub.",
-  },
-  {
-    question: "Can I send one backup to multiple storage destinations?",
-    answer:
-      "Yes. Multi-destination jobs upload each backup to several storage adapters at once for redundancy or off-site copies.",
-  },
+/** The questions of the FAQ in order, shared by the section and the structured data of the home page. */
+export const FAQ_KEYS: { q: MessageKey; a: MessageKey }[] = [
+  { q: "faq.q1", a: "faq.a1" },
+  { q: "faq.q2", a: "faq.a2" },
+  { q: "faq.q3", a: "faq.a3" },
+  { q: "faq.q4", a: "faq.a4" },
+  { q: "faq.q5", a: "faq.a5" },
+  { q: "faq.q6", a: "faq.a6" },
+  { q: "faq.q7", a: "faq.a7" },
+  { q: "faq.q8", a: "faq.a8" },
+  { q: "faq.q9", a: "faq.a9" },
 ];

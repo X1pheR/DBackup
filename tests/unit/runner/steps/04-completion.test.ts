@@ -8,9 +8,11 @@ vi.mock('fs/promises', () => ({
     default: {
         access: vi.fn().mockResolvedValue(undefined),
         unlink: vi.fn().mockResolvedValue(undefined),
+        rm: vi.fn().mockResolvedValue(undefined),
     },
     access: vi.fn().mockResolvedValue(undefined),
     unlink: vi.fn().mockResolvedValue(undefined),
+    rm: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@/lib/prisma', () => ({
@@ -59,10 +61,24 @@ vi.mock('@/services/notifications/notification-log-service', () => ({
     recordNotificationLog: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('@/lib/core/logs', () => ({
+vi.mock('@/lib/core/logs', async (importActual) => ({
+    ...(await importActual<typeof import('@/lib/core/logs')>()),
     PIPELINE_STAGES: {
         NOTIFICATIONS: 'Sending Notifications',
     },
+}));
+
+vi.mock('@/lib/notifications/brand', () => ({
+    loadNotificationBrand: vi.fn().mockResolvedValue({ instanceName: 'Production', baseUrl: null, timeZone: 'UTC' }),
+}));
+
+vi.mock('@/services/dashboard/cache', () => ({
+    invalidateDashboardCache: vi.fn(),
+    invalidateTenantCaches: vi.fn(),
+}));
+
+vi.mock('@/services/jobs/queue-snapshot', () => ({
+    queueRunEnded: vi.fn(),
 }));
 
 // Mock dynamic imports used inside stepFinalize
@@ -143,6 +159,15 @@ describe('stepCleanup', () => {
         expect(fsPromises.default.unlink).not.toHaveBeenCalled();
     });
 
+    it("removes the run's own directory with whatever a step left in it", async () => {
+        const fsPromises = await import('fs/promises');
+        const ctx = makeCtx({ runDir: '/tmp/dbackup-run-1', tempFile: '/tmp/dbackup-run-1/backup.tar' });
+
+        await stepCleanup(ctx);
+
+        expect(fsPromises.default.rm).toHaveBeenCalledWith('/tmp/dbackup-run-1', { recursive: true, force: true });
+    });
+
     it('does nothing when ctx.tempFile is not set', async () => {
         const fsPromises = await import('fs/promises');
         const ctx = makeCtx({ tempFile: undefined });
@@ -170,6 +195,43 @@ describe('stepFinalize', () => {
         expect(prisma.execution.update).not.toHaveBeenCalled();
     });
 
+    it("ends the customer's run that follows this one right after its own status, with the dumps", async () => {
+        const prisma = (await import('@/lib/prisma')).default;
+        const order: string[] = [];
+        (prisma.execution.update as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => { order.push('update'); return {}; });
+        const follower = { start: vi.fn(), stage: vi.fn(), end: vi.fn(async () => { order.push('follower'); }) };
+        const dumps = [{ name: 'shop', state: 'done', bytes: 5632, startedAt: null, endedAt: null }];
+        const ctx = makeCtx({ status: 'Partial', follower, metadata: { onlyDatabases: ['shop'], dumps } } as Partial<RunnerContext>);
+
+        await stepFinalize(ctx);
+
+        expect(follower.end).toHaveBeenCalledWith({ status: 'Partial', dumps });
+        expect(order).toEqual(['update', 'follower']);
+    });
+
+    it('clears the cached numbers of its own tenant and of All tenants only, and marks its job for the plan of the queue', async () => {
+        const { invalidateDashboardCache, invalidateTenantCaches } = await import('@/services/dashboard/cache');
+        const { queueRunEnded } = await import('@/services/jobs/queue-snapshot');
+        const ctx = makeCtx({ execution: { id: 'exec-1', jobId: 'job-1', tenantId: 'acme' } as any });
+
+        await stepFinalize(ctx);
+
+        expect(invalidateTenantCaches).toHaveBeenCalledWith(['acme']);
+        expect(invalidateDashboardCache).not.toHaveBeenCalled();
+        expect(queueRunEnded).toHaveBeenCalledWith('job-1');
+    });
+
+    it("clears the cached numbers of every tenant when a customer's run follows it", async () => {
+        const { invalidateDashboardCache, invalidateTenantCaches } = await import('@/services/dashboard/cache');
+        const follower = { start: vi.fn(), stage: vi.fn(), end: vi.fn(async () => undefined) };
+        const ctx = makeCtx({ execution: { id: 'exec-1', jobId: 'job-1', tenantId: 'acme' } as any, follower } as Partial<RunnerContext>);
+
+        await stepFinalize(ctx);
+
+        expect(invalidateDashboardCache).toHaveBeenCalled();
+        expect(invalidateTenantCaches).not.toHaveBeenCalled();
+    });
+
     it('updates the execution record with final status and metadata', async () => {
         const prisma = (await import('@/lib/prisma')).default;
         const ctx = makeCtx();
@@ -182,6 +244,26 @@ describe('stepFinalize', () => {
                 data: expect.objectContaining({ status: 'Success' }),
             }),
         );
+    });
+
+    it('records an air-gapped destination the run left out as skipped and air-gapped, never as failed', async () => {
+        const prisma = (await import('@/lib/prisma')).default;
+        const ctx = makeCtx({
+            destinations: [
+                makeDestination() as any,
+                makeDestination({ configId: 'usb', configName: 'USB rotation', uploadResult: { success: false, skipped: true, error: 'Air-gapped and not connected' } }) as any,
+            ],
+        });
+
+        await stepFinalize(ctx);
+
+        const update = vi.mocked(prisma.execution.update).mock.calls.find(([args]) => (args as { data: { metadata?: string } }).data.metadata)!;
+        const metadata = JSON.parse((update[0] as { data: { metadata: string } }).data.metadata);
+        expect(metadata.destinations).toEqual([
+            expect.objectContaining({ name: 'Local', status: 'success' }),
+            expect.objectContaining({ name: 'USB rotation', status: 'skipped', airGapped: true }),
+        ]);
+        expect(metadata.destinations[0]).not.toHaveProperty('airGapped');
     });
 
     it('skips notifications when shouldNotify is false (FAILURE_ONLY on Success)', async () => {
@@ -272,6 +354,16 @@ describe('stepFinalize', () => {
         expect(mockNotifyAdapter.send).toHaveBeenCalled();
     });
 
+    it('refreshes the storage stats of the destinations of the run only', async () => {
+        const { refreshStorageStatsCache } = await import('@/services/dashboard-service');
+        const ctx = makeCtx({ status: 'Success' });
+
+        await stepFinalize(ctx);
+        await new Promise((r) => setTimeout(r, 20));
+
+        expect(refreshStorageStatsCache).toHaveBeenCalledWith({ configIds: ctx.destinations.map((d) => d.configId) });
+    });
+
     it('handles storage stats cache failure silently after a successful backup', async () => {
         const { refreshStorageStatsCache } = await import('@/services/dashboard-service');
         (refreshStorageStatsCache as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
@@ -316,7 +408,25 @@ describe('stepFinalize', () => {
         await stepFinalize(ctx);
 
         const renderCall = (renderTemplate as ReturnType<typeof vi.fn>).mock.calls[0][0];
-        expect(renderCall.data.error).toBe('Connection timeout');
+        expect(renderCall.data.problem.raw).toBe('Connection timeout');
+    });
+
+    it('tells each channel why it gets the outcome of the run', async () => {
+        const { registry } = await import('@/lib/core/registry');
+        const mockNotifyAdapter = { send: vi.fn().mockResolvedValue(true) };
+        (registry.get as ReturnType<typeof vi.fn>).mockReturnValue(mockNotifyAdapter);
+
+        const ctx = makeCtx({ status: 'Failed' });
+        (ctx.job as any).notificationEvents = 'FAILURE_ONLY';
+        (ctx.job as any).notifications = [
+            { id: 'n1', adapterId: 'discord', name: 'Ops chat', config: '{}' },
+        ];
+
+        await stepFinalize(ctx);
+
+        const context = mockNotifyAdapter.send.mock.calls[0][2];
+        expect(context.reason).toBe(`You get this through Ops chat, which ${ctx.job!.name} tells when a run fails or is partial. Change it in the job under Notifications.`);
+        expect(context.brand).toEqual({ instanceName: 'Production', baseUrl: null, timeZone: 'UTC' });
     });
 
     it('renders Slack-specific payload with fields when channel is slack', async () => {

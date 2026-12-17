@@ -9,7 +9,11 @@ const WRONG_KEY = crypto.randomBytes(32);
 const KDF_SALT = crypto.randomBytes(32);
 const NONCE_PREFIX = crypto.randomBytes(4);
 
-const prismaMock = { adapterConfig: { findUnique: vi.fn() } };
+const prismaMock = {
+    adapterConfig: { findUnique: vi.fn() },
+    // Whether the tenant of the destination shares it with customers.
+    connectionShare: { count: vi.fn().mockResolvedValue(0) },
+};
 vi.mock("@/lib/prisma", () => ({ default: prismaMock }));
 
 const registryGet = vi.fn();
@@ -23,13 +27,16 @@ vi.mock("@/services/backup/archive-index-service", () => ({
 }));
 
 const getEncryptionProfiles = vi.fn();
-const getProfileMasterKey = vi.fn();
+const findProfileByKey = vi.fn();
 const importEncryptionProfile = vi.fn();
 vi.mock("@/services/backup/encryption-service", () => ({
     getEncryptionProfiles: (...a: unknown[]) => getEncryptionProfiles(...a),
-    getProfileMasterKey: (...a: unknown[]) => getProfileMasterKey(...a),
+    findProfileByKey: (...a: unknown[]) => findProfileByKey(...a),
     importEncryptionProfile: (...a: unknown[]) => importEncryptionProfile(...a),
 }));
+
+const rememberKeyFor = vi.fn(async (..._a: unknown[]) => false);
+vi.mock("@/services/vault/key-aliases", () => ({ rememberKeyFor: (...a: unknown[]) => rememberKeyFor(...a) }));
 
 const { recoverEncryptionKey } = await import("@/services/backup/key-recovery");
 
@@ -57,7 +64,7 @@ async function sealedIndex(masterKey: Buffer): Promise<Buffer> {
 
 function setupArchiveBackup() {
     prismaMock.adapterConfig.findUnique.mockResolvedValue({
-        id: "dest-1", type: "storage", adapterId: "local-filesystem", config: "{}",
+        id: "dest-1", type: "storage", adapterId: "local-filesystem", config: "{}", tenantId: "tenant-1",
     });
     registryGet.mockReturnValue({
         id: "local-filesystem",
@@ -70,6 +77,7 @@ describe("recoverEncryptionKey", () => {
     beforeEach(async () => {
         vi.clearAllMocks();
         getEncryptionProfiles.mockResolvedValue([]);
+        findProfileByKey.mockResolvedValue(null);
         importEncryptionProfile.mockImplementation(async (name: string) => ({ id: "new-profile", name }));
         fetchSidecar.mockResolvedValue(await sealedIndex(RIGHT_KEY));
         setupArchiveBackup();
@@ -82,7 +90,9 @@ describe("recoverEncryptionKey", () => {
         expect(importEncryptionProfile).toHaveBeenCalledWith(
             "Recovered - FileBackup",
             RIGHT_KEY.toString("hex"),
-            expect.stringContaining("inc-001.tar")
+            expect.stringContaining("inc-001.tar"),
+            // The profile the backup names, so the Vault counts its backups under the new key.
+            ["deleted-profile"]
         );
     });
 
@@ -96,23 +106,44 @@ describe("recoverEncryptionKey", () => {
     });
 
     it("points at the existing profile rather than storing the same key twice", async () => {
-        getEncryptionProfiles.mockResolvedValue([{ id: "already-here", name: "My Key" }]);
-        getProfileMasterKey.mockResolvedValue(RIGHT_KEY);
+        findProfileByKey.mockResolvedValue({ id: "already-here", name: "My Key" });
 
         const result = await recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"));
 
         expect(result).toMatchObject({ status: "existing", profileId: "already-here", profileName: "My Key" });
+        expect(findProfileByKey).toHaveBeenCalledWith(RIGHT_KEY.toString("hex"));
         expect(importEncryptionProfile).not.toHaveBeenCalled();
+    });
+
+    it("says which profile id the key it held already now stands for, and nothing when that was known", async () => {
+        findProfileByKey.mockResolvedValue({ id: "already-here", name: "My Key" });
+        rememberKeyFor.mockResolvedValueOnce(true);
+
+        const noted = await recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"));
+        expect(noted).toEqual({ status: "existing", profileId: "already-here", profileName: "My Key", notedFor: "deleted-profile" });
+        expect(rememberKeyFor).toHaveBeenCalledWith("already-here", "deleted-profile");
+
+        const known = await recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"));
+        expect(known).toEqual({ status: "existing", profileId: "already-here", profileName: "My Key" });
+    });
+
+    it("asks before a key it held already notes the backups it opens, and notes nothing when that is refused", async () => {
+        findProfileByKey.mockResolvedValue({ id: "config-key", name: "Config key" });
+        const beforeNote = vi.fn(async () => { throw new Error("Only a platform admin changes the key of the configuration backup."); });
+
+        await expect(recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"), undefined, { beforeNote }))
+            .rejects.toThrow("Only a platform admin changes the key of the configuration backup.");
+        expect(beforeNote).toHaveBeenCalledWith("config-key");
+        expect(rememberKeyFor).not.toHaveBeenCalled();
     });
 
     it("avoids colliding with a profile name that is already taken", async () => {
         getEncryptionProfiles.mockResolvedValue([{ id: "other", name: "Recovered - FileBackup" }]);
-        getProfileMasterKey.mockResolvedValue(WRONG_KEY);
 
         await recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"));
 
         expect(importEncryptionProfile).toHaveBeenCalledWith(
-            "Recovered - FileBackup (2)", expect.anything(), expect.anything()
+            "Recovered - FileBackup (2)", expect.anything(), expect.anything(), expect.anything()
         );
     });
 
@@ -120,7 +151,7 @@ describe("recoverEncryptionKey", () => {
         await recoverEncryptionKey("dest-1", "FileBackup/inc-001.tar", RIGHT_KEY.toString("hex"), "Old laptop key");
 
         expect(importEncryptionProfile).toHaveBeenCalledWith(
-            "Old laptop key", expect.anything(), expect.anything()
+            "Old laptop key", expect.anything(), expect.anything(), expect.anything()
         );
     });
 

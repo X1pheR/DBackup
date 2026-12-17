@@ -1,4 +1,4 @@
-import { RunnerContext } from "@/lib/runner/types";
+import { RunnerContext, type DumpState, type UploadState } from "@/lib/runner/types";
 import { stepInitialize } from "@/lib/runner/steps/01-initialize";
 import { stepExecuteDump } from "@/lib/runner/steps/02-dump";
 import { stepUpload } from "@/lib/runner/steps/03-upload";
@@ -6,12 +6,14 @@ import { stepRetention } from "@/lib/runner/steps/05-retention";
 import { stepCleanup, stepFinalize } from "@/lib/runner/steps/04-completion";
 import prisma from "@/lib/prisma";
 import { processQueue } from "@/lib/execution/queue-manager";
+import { beginExecutionStart, isRunHoldActive } from "@/lib/server/database-maintenance";
 import { LogEntry, LogLevel, LogType, PipelineStage, PIPELINE_STAGES, stageProgress } from "@/lib/core/logs";
 import { logger } from "@/lib/logging/logger";
-import { wrapError } from "@/lib/logging/errors";
+import { NotFoundError, wrapError } from "@/lib/logging/errors";
 import { registerExecution, unregisterExecution } from "@/lib/execution/abort";
 import { createLogFlusher } from "@/lib/execution/log-flusher";
 import { formatDuration } from "@/lib/utils";
+import { customerBackupFollower } from "@/services/tenant/shared-backup-runs";
 
 const log = logger.child({ module: "Runner" });
 
@@ -22,6 +24,21 @@ export interface TriggerInfo {
 
 export interface RunJobOptions {
     lock?: boolean;
+    /**
+     * Backs up only these databases of the job's source, like a backup a customer starts of one
+     * database of a shared server. The job itself stays as it is, and the run leaves its folders out.
+     */
+    databases?: string[];
+    /** The id of the run, for a caller that records a run following it first. */
+    executionId?: string;
+}
+
+/** The databases a run is limited to, from the metadata it was queued with, undefined for a whole run. */
+export function onlyDatabasesOf(metadata: Record<string, unknown>): string[] | undefined {
+    const value = metadata.onlyDatabases;
+    if (!Array.isArray(value)) return undefined;
+    const names = value.filter((name): name is string => typeof name === "string" && name.length > 0);
+    return names.length > 0 ? [...new Set(names)] : undefined;
 }
 
 /**
@@ -29,7 +46,13 @@ export interface RunJobOptions {
  * It now enqueues the job instead of running immediately.
  */
 export async function runJob(jobId: string, triggerInfo?: TriggerInfo, options?: RunJobOptions) {
-    log.info("Enqueuing job", { jobId, triggerType: triggerInfo?.type, lock: options?.lock });
+    log.info("Enqueuing job", { jobId, triggerType: triggerInfo?.type, lock: options?.lock, databases: options?.databases?.length });
+    const onlyDatabases = onlyDatabasesOf({ onlyDatabases: options?.databases });
+
+    // The run would be created in the tenant of the caller whatever job it names, so the job is
+    // read through the tenant filter first. One of another tenant reads like one that does not exist.
+    const job = await prisma.job.findFirst({ where: { id: jobId }, select: { id: true } });
+    if (!job) throw new NotFoundError("Job", jobId);
 
     try {
         const initialLog: LogEntry = {
@@ -42,10 +65,11 @@ export async function runJob(jobId: string, triggerInfo?: TriggerInfo, options?:
 
         const execution = await prisma.execution.create({
             data: {
+                ...(options?.executionId ? { id: options.executionId } : {}),
                 jobId: jobId,
                 status: "Pending",
                 logs: JSON.stringify([initialLog]),
-                metadata: JSON.stringify({ progress: 0, stage: "Queued", ...(options?.lock ? { lock: true } : {}) }),
+                metadata: JSON.stringify({ progress: 0, stage: "Queued", ...(options?.lock ? { lock: true } : {}), ...(onlyDatabases ? { onlyDatabases } : {}) }),
                 triggerType: triggerInfo?.type ?? null,
                 triggerLabel: triggerInfo?.label ?? null,
             }
@@ -76,10 +100,18 @@ export async function performExecution(executionId: string, jobId: string) {
     // concurrent processQueue() calls can both "see" the same Pending execution
     // before either has updated it. The updateMany condition ensures only one
     // caller proceeds; the other sees count=0 and bails out.
-    const claimed = await prisma.execution.updateMany({
-        where: { id: executionId, status: "Pending" },
-        data: { status: "Running", startedAt: new Date() }
-    });
+    // The queue may already have selected this job when maintenance starts.
+    if (isRunHoldActive()) return;
+    const release = beginExecutionStart();
+    if (!release) return;
+    const claimed = await (async () => {
+        try {
+            return await prisma.execution.updateMany({
+                where: { id: executionId, status: "Pending" },
+                data: { status: "Running", startedAt: new Date() }
+            });
+        } finally { release(); }
+    })();
 
     if (claimed.count === 0) {
         jobLog.warn("Execution already claimed by a concurrent call - skipping duplicate run");
@@ -101,9 +133,29 @@ export async function performExecution(executionId: string, jobId: string) {
         return;
     }
 
+    // Read before the flush loop overwrites it with live progress.
+    const initialMetadataParsed: Record<string, unknown> = initialExe.metadata
+        ? JSON.parse(initialExe.metadata)
+        : {};
+    const onlyDatabases = onlyDatabasesOf(initialMetadataParsed);
+
+    // A backup a customer started of a database of a shared server has a run in the customer's
+    // History that follows this one. It is only ever a run of single databases.
+    const follower = onlyDatabases
+        ? await customerBackupFollower(executionId).catch((error: unknown) => {
+            jobLog.error("Reading the run that follows this one failed", {}, wrapError(error));
+            return null;
+        })
+        : null;
+    follower?.start();
+
     let currentProgress = 0;
     let currentStage = "Initializing";
     let currentDetail = "";
+    // Where the upload stands at each destination, set by the upload step.
+    let currentUploads: UploadState[] | null = null;
+    // Where the dump stands for each database, set by the dump step.
+    let currentDumps: DumpState[] | null = null;
     const stageStartTimes = new Map<string, number>();
 
     // Declare ctx early
@@ -153,7 +205,13 @@ export async function performExecution(executionId: string, jobId: string) {
     const flusher = createLogFlusher({
         executionId,
         getLogs: () => logs,
-        getMetadata: () => ({ progress: currentProgress, stage: currentStage, detail: currentDetail }),
+        getMetadata: () => ({
+            progress: currentProgress,
+            stage: currentStage,
+            detail: currentDetail,
+            ...(currentDumps ? { dumps: currentDumps } : {}),
+            ...(currentUploads ? { uploads: currentUploads } : {}),
+        }),
     });
 
     const logEntry = (message: string, level: LogLevel = 'info', type: LogType = 'general', details?: string) => {
@@ -211,6 +269,7 @@ export async function performExecution(executionId: string, jobId: string) {
         currentProgress = stageProgress(stage, 0);
         if (ctx) ctx.metadata = { ...ctx.metadata, progress: currentProgress, stage: currentStage, detail: currentDetail };
         flusher.schedule();
+        follower?.stage(stage);
     };
 
     /** Update the live detail text without changing the stage (e.g. "125.5 MB dumped...") */
@@ -228,11 +287,6 @@ export async function performExecution(executionId: string, jobId: string) {
     };
 
     // Read lock option stored in the initial metadata at enqueue time.
-    // The metadata field is later overwritten with live progress, so we
-    // capture the value here before the flush loop takes over.
-    const initialMetadataParsed: Record<string, unknown> = initialExe.metadata
-        ? JSON.parse(initialExe.metadata)
-        : {};
     const lockBackup = initialMetadataParsed.lock === true;
 
     // Create Context
@@ -246,6 +300,18 @@ export async function performExecution(executionId: string, jobId: string) {
         setStage,
         updateDetail,
         updateStageProgress,
+        // Both also go into the metadata the run ends with, which keeps the time of every copy
+        // and the size of every dump for the page of the run and for the next run of the job.
+        setUploads: (uploads: UploadState[]) => {
+            currentUploads = uploads;
+            ctx.metadata = { ...ctx.metadata, uploads };
+            flusher.schedule();
+        },
+        setDumps: (dumps: DumpState[]) => {
+            currentDumps = dumps;
+            ctx.metadata = { ...ctx.metadata, dumps };
+            flusher.schedule();
+        },
         status: "Running",
         startedAt: new Date(),
         execution: initialExe as any,
@@ -257,6 +323,10 @@ export async function performExecution(executionId: string, jobId: string) {
             label: initialExe.triggerLabel ?? "Unknown",
         } : undefined,
         lock: lockBackup,
+        onlyDatabases,
+        ...(follower ? { follower } : {}),
+        // Kept in the metadata the run ends with, so its page tells it backed up these alone.
+        ...(onlyDatabases ? { metadata: { onlyDatabases } } : {}),
     };
 
     // Helper: throw if cancellation was requested

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SFTPAdapter, endSftpClient, connectSFTP } from "@/lib/adapters/storage/sftp";
 import { toRelativePath } from "@/lib/adapters/storage/common/download-directory";
+import { resolveExcludePatterns } from "@/lib/exclude-groups";
+import { matchesAnyExcludePattern } from "@/lib/exclude-patterns";
 
 const { mockSftpConnect, mockSftpEnd, mockSftpList, mockSftpExists, mockDestroy, rawSftpChannel } = vi.hoisted(() => ({
     mockSftpConnect: vi.fn().mockResolvedValue(undefined),
@@ -77,6 +79,41 @@ describe("SFTPAdapter.listTree", () => {
         expect(mockSftpList).not.toHaveBeenCalledWith("node_modules");
     });
 
+    it("never reads a nested folder a group of DBackup names", async () => {
+        serveTree({
+            ".": [dir("app"), file("README.md")],
+            "app": [file("index.js"), dir("node_modules"), dir(".git")],
+            "app/node_modules": [dir("react")],
+            "app/node_modules/react": [file("index.js")],
+            "app/.git": [file("HEAD")],
+        });
+
+        const result = await SFTPAdapter.listTree!(config, "", { excludePatterns: resolveExcludePatterns({ groups: ["dev", "vcs"] }) });
+
+        expect(result.files.map((f) => f.path).sort()).toEqual(["README.md", "app/index.js"]);
+        expect(result.pruned).toEqual([
+            { path: "app/node_modules", pattern: "**/node_modules/**" },
+            { path: "app/.git", pattern: "**/.git/**" },
+        ]);
+        expect(mockSftpList).not.toHaveBeenCalledWith("app/node_modules");
+        expect(mockSftpList).not.toHaveBeenCalledWith("app/.git");
+    });
+
+    it("walks a nested folder a pattern only names at the top", async () => {
+        // A pattern with a slash matches from the top of the folder, the rule users write by.
+        serveTree({
+            ".": [dir("app")],
+            "app": [dir("node_modules")],
+            "app/node_modules": [file("x.js")],
+        });
+
+        const result = await SFTPAdapter.listTree!(config, "", { excludePatterns: ["node_modules/**"] });
+
+        expect(mockSftpList).toHaveBeenCalledWith("app/node_modules");
+        expect(result.files.map((f) => f.path)).toEqual(["app/node_modules/x.js"]);
+        expect(result.pruned).toEqual([]);
+    });
+
     it("still descends where a pattern only excludes some files", async () => {
         serveTree({
             ".": [dir("logs")],
@@ -108,6 +145,30 @@ describe("SFTPAdapter.listTree", () => {
         // pattern was matched against.
         const relative = toRelativePath(result.files[0].path, "docker");
         expect(relative).toBe("compose.yml");
+    });
+
+    it("keeps the dot of a hidden file in the root when the connection's folder is . (#214)", async () => {
+        serveTree({
+            ".": [file(".htaccess"), file(".bash_history"), file("index.php"), dir(".well-known")],
+            ".well-known": [file("security.txt")],
+        });
+
+        const result = await SFTPAdapter.listTree!({ ...config, pathPrefix: "." }, ".");
+
+        expect(result.files.map((f) => f.path).sort()).toEqual([".bash_history", ".htaccess", ".well-known/security.txt", "index.php"]);
+        // So the exclude patterns of the source match them, as Check a path says they do.
+        const relative = result.files.map((f) => toRelativePath(f.path, "."));
+        expect(relative.filter((p) => matchesAnyExcludePattern(p, ["**/.htaccess", "**/.bash_history"])).sort()).toEqual([".bash_history", ".htaccess"]);
+    });
+
+    it("keeps the dot of a hidden file below a folder prefix and strips only whole folders", async () => {
+        serveTree({
+            "/home/u/site/": [file(".htaccess"), file("index.php")],
+        });
+
+        const result = await SFTPAdapter.listTree!({ ...config, pathPrefix: "/home/u/site/" }, "");
+
+        expect(result.files.map((f) => f.path).sort()).toEqual([".htaccess", "index.php"]);
     });
 
     it("reports progress while it walks", async () => {
@@ -160,24 +221,65 @@ describe("SFTPAdapter.listTree", () => {
         expect(mockSftpList).not.toHaveBeenCalled();
     });
 
-    it("opens one connection for a serial walk and closes it afterwards", async () => {
-        serveTree({ ".": [file("a.txt")] });
-
-        await SFTPAdapter.listTree!(config, "");
-
-        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
-        expect(mockSftpEnd).toHaveBeenCalledTimes(1);
-    });
-
-    it("keeps a concurrent directory walk on one reusable SSH connection", async () => {
+    it("bounds a concurrent source-tree walk to one reusable SSH connection", async () => {
         mockSftpExists.mockResolvedValue("d");
         mockSftpList.mockImplementation(async (remotePath: string) => {
             if (remotePath === ".") return [dir("one"), dir("two"), dir("three")];
             await new Promise((resolve) => setTimeout(resolve, 10));
-            return [file(`${remotePath}.txt`)];
+            return [file(remotePath + ".txt")];
         });
 
-        await SFTPAdapter.listTree!(config, "", { concurrency: 8 });
+        const result = await SFTPAdapter.listTree!(config, "", { concurrency: 8 });
+
+        expect(result.files).toHaveLength(3);
+        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
+        expect(mockSftpEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("propagates a transient source handshake failure without retrying", async () => {
+        serveTree({ ".": [file("a.txt")] });
+        mockSftpConnect.mockRejectedValueOnce(new Error("Timed out while waiting for handshake"));
+        await expect(SFTPAdapter.listTree!(config, "", { concurrency: 8 })).rejects.toThrow("handshake");
+        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
+    });
+
+    it("disposes the failed handshake client before propagating the error", async () => {
+        serveTree({ ".": [file("ok.txt")] });
+        mockSftpConnect.mockRejectedValueOnce(new Error("ETIMEDOUT"));
+        await expect(SFTPAdapter.listTree!(config, "", { concurrency: 8 })).rejects.toThrow("ETIMEDOUT");
+        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
+        expect(mockSftpEnd).toHaveBeenCalledTimes(1);
+        expect(mockDestroy).toHaveBeenCalledTimes(1);
+    });
+
+    it("caps concurrent directory requests at eight on the shared client", async () => {
+        mockSftpExists.mockResolvedValue("d");
+        let active = 0;
+        let peak = 0;
+        mockSftpList.mockImplementation(async (remotePath: string) => {
+            if (remotePath === ".") return Array.from({ length: 20 }, (_, index) => dir("dir" + index));
+            active++;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            active--;
+            return [file("entry")];
+        });
+        const result = await SFTPAdapter.listTree!(config, "", { concurrency: 20 });
+        expect(result.files).toHaveLength(20);
+        expect(peak).toBe(8);
+        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
+    });
+
+    it("never retries a non-transient authentication failure", async () => {
+        mockSftpConnect.mockRejectedValue(new Error("All configured authentication methods failed"));
+        await expect(SFTPAdapter.listTree!(config, "")).rejects.toThrow("authentication methods");
+        expect(mockSftpConnect).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens one connection for a serial walk and closes it afterwards", async () => {
+        serveTree({ ".": [file("a.txt")] });
+
+        await SFTPAdapter.listTree!(config, "");
 
         expect(mockSftpConnect).toHaveBeenCalledTimes(1);
         expect(mockSftpEnd).toHaveBeenCalledTimes(1);

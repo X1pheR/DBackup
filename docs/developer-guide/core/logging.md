@@ -113,19 +113,19 @@ try {
 
 ---
 
-## Middleware Logging
+## Proxy Logging
 
-The Next.js middleware automatically logs API requests and security events.
+The Next.js proxy automatically logs API requests and security events.
 
-**Location**: `src/middleware.ts`
+**Location**: `src/proxy.ts`
 
 ### API Request Logging
 
 All API requests (except silent paths) are logged with timing information:
 
 ```
-INFO  API request {"module":"Middleware","method":"GET","path":"/api/jobs","duration":"12ms","ip":"127.0.0.1"}
-INFO  API request {"module":"Middleware","method":"POST","path":"/api/backup/run","duration":"45ms","ip":"192.168.x.x"}
+INFO  API request {"module":"Proxy","method":"GET","path":"/api/jobs","duration":"12ms","ip":"127.0.0.1"}
+INFO  API request {"module":"Proxy","method":"POST","path":"/api/backup/run","duration":"45ms","ip":"192.168.x.x"}
 ```
 
 **Silent Paths** (not logged to reduce noise):
@@ -137,7 +137,7 @@ INFO  API request {"module":"Middleware","method":"POST","path":"/api/backup/run
 When a client exceeds the rate limit, a warning is logged:
 
 ```
-WARN  Rate limit exceeded {"module":"Middleware","ip":"192.168.x.x","path":"/api/jobs","method":"POST","limiter":"mutation"}
+WARN  Rate limit exceeded {"module":"Proxy","ip":"192.168.x.x","path":"/api/jobs","method":"POST","limiter":"mutation"}
 ```
 
 **Limiter Types:**
@@ -391,7 +391,7 @@ model Execution {
 }
 ```
 
-The **Execution Logs** retention setting (`execution.logRetentionDays`, default 90 days) clears `logs` of finished runs and sets `logsPurgedAt`, while the row itself stays. `GET /api/executions/{id}` returns `logsPurgedAt` so the History dialog can explain the empty log. See `src/services/system/execution-retention.ts`.
+The **Execution Logs** retention setting (`execution.logRetentionDays`, default 365 days) clears `logs` of finished runs and sets `logsPurgedAt`, while the row itself stays. `GET /api/executions/{id}` and `GET /api/history/runs/{id}` return `logsPurgedAt` so the page of a run can explain the empty log. See `src/services/system/execution-retention.ts`.
 
 ### Retrieving Logs
 
@@ -540,6 +540,6 @@ Notification logs are automatically cleaned by the "Clean Old Data" system task:
 
 - **SystemSetting key**: `notification.logRetentionDays`
 - **Default**: 90 days
-- **Configurable**: 7 days to 5 years (Settings → General → Data Retention, shown as **Notification History**)
+- **Configurable**: 7 days to 5 years (Settings → Data retention, shown as **Notification history**)
 
 All retention settings are defined once in `src/lib/core/data-retention.ts` and applied by `runDataRetention()` in `src/services/system/data-retention-service.ts`.

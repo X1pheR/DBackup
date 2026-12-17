@@ -8,6 +8,7 @@
 
 import { resolveSelection } from "@/lib/archive/browse";
 import { matchesAnyExcludePattern } from "@/lib/exclude-patterns";
+import { excludePatternsProblem } from "@/lib/exclude-pattern-rules";
 import { ValidationError } from "@/lib/logging/errors";
 import type { ArchiveIndex, IndexDatabaseLine, IndexFileLine } from "@/lib/archive/types";
 
@@ -37,12 +38,15 @@ export interface ResolvedContents {
  * Expands a request into the files and database dumps it covers.
  *
  * Asking for neither files nor databases means the complete snapshot, which is what the
- * Storage Explorer's download sends, so the user gets every file and every dump rather than
+ * Backups page's download sends, so the user gets every file and every dump rather than
  * an incremental's delta. Asking for either one means exactly that and nothing of the other
  * kind. Exclude patterns only ever apply to files.
  */
 export function resolveContents(index: ArchiveIndex, request: SelectionRequest): ResolvedContents {
     const patterns = (request.excludePatterns ?? []).filter((p) => p.trim().length > 0);
+    // Matched against every file of the archive in the one server process, so in the shapes a save takes.
+    const patternProblem = excludePatternsProblem(patterns);
+    if (patternProblem) throw new ValidationError(patternProblem, { field: "excludePatterns" });
     const keep = (file: IndexFileLine) => patterns.length === 0 || !matchesAnyExcludePattern(file.p, patterns);
 
     const hasSelections = !!request.selections && request.selections.length > 0;

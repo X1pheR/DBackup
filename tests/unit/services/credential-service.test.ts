@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
     createCredentialProfile,
     listCredentialProfiles,
+    listCredentialProfilesWithCounts,
     getCredentialProfile,
     getDecryptedCredentialData,
     updateCredentialProfile,
@@ -15,8 +16,8 @@ import * as cryptoLib from "@/lib/crypto";
 import { generateSshKeyPair } from "@/lib/transport/openssh-key";
 import { ConflictError, NotFoundError, ValidationError } from "@/lib/logging/errors";
 
-vi.mock("@/lib/prisma", () => ({
-    default: {
+vi.mock("@/lib/prisma", () => {
+    const client = {
         credentialProfile: {
             create: vi.fn(),
             findUnique: vi.fn(),
@@ -29,8 +30,17 @@ vi.mock("@/lib/prisma", () => ({
             count: vi.fn(),
             findMany: vi.fn(),
         },
-    },
-}));
+        $transaction: vi.fn((callback: (tx: unknown) => unknown) => callback(client)),
+    };
+    return { default: client };
+});
+
+const trash = vi.hoisted(() => ({ keepInTrash: vi.fn(async () => "trash-1") }));
+vi.mock("@/services/trash/trash-snapshot", () => trash);
+
+// Who saves the login: a platform admin with a session in the home tenant, or anyone else.
+const host = vi.hoisted(() => ({ mayReachHost: vi.fn(async () => false) }));
+vi.mock("@/lib/adapters/config-resolver", () => host);
 
 vi.mock("@/lib/crypto", async (importOriginal) => ({
     ...(await importOriginal<typeof cryptoLib>()),
@@ -93,6 +103,32 @@ describe("Credential Service", () => {
             await expect(
                 createCredentialProfile("Test", "USERNAME_PASSWORD", { username: "u" })
             ).rejects.toBeInstanceOf(ValidationError);
+        });
+
+        it("refuses a password with a line break or a NUL, which the MySQL tools would read as more options", async () => {
+            (prisma.credentialProfile.findFirst as any).mockResolvedValue(null);
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(baseRow);
+            for (const password of ["pw\nplugin-dir=/tmp", "pw\r", "pw\0"]) {
+                const created = createCredentialProfile("Test", "USERNAME_PASSWORD", { username: "u", password });
+                await expect(created).rejects.toBeInstanceOf(ValidationError);
+                await expect(created).rejects.toThrow("line break or a NUL");
+                await expect(updateCredentialProfile("cred-1", { data: { username: "u", password } })).rejects.toBeInstanceOf(ValidationError);
+            }
+            await expect(createCredentialProfile("Test", "USERNAME_PASSWORD", { username: "u\nx", password: "p" })).rejects.toThrow("control character");
+            expect(prisma.credentialProfile.create).not.toHaveBeenCalled();
+            expect(prisma.credentialProfile.update).not.toHaveBeenCalled();
+        });
+
+        it("creates an SSH agent login only for a platform admin", async () => {
+            (prisma.credentialProfile.findFirst as any).mockResolvedValue(null);
+            (prisma.credentialProfile.create as any).mockResolvedValue({ ...baseRow, type: "SSH_KEY" });
+
+            host.mayReachHost.mockResolvedValue(false);
+            await expect(createCredentialProfile("Agent", "SSH_KEY", { username: "backup", authType: "agent" })).rejects.toBeInstanceOf(ValidationError);
+            expect(prisma.credentialProfile.create).not.toHaveBeenCalled();
+
+            host.mayReachHost.mockResolvedValue(true);
+            await expect(createCredentialProfile("Agent", "SSH_KEY", { username: "backup", authType: "agent" })).resolves.toBeDefined();
         });
 
         it("rejects unknown credential types", async () => {
@@ -241,6 +277,33 @@ describe("Credential Service", () => {
         });
     });
 
+    describe("listCredentialProfilesWithCounts", () => {
+        it("counts every connection using a profile and names each of their adapters once", async () => {
+            (prisma.credentialProfile.findMany as any).mockResolvedValue([{
+                ...baseRow,
+                primaryAdapters: [{ adapterId: "mysql" }, { adapterId: "mysql" }, { adapterId: "mariadb" }],
+                sshAdapters: [{ adapterId: "postgres" }],
+            }]);
+
+            const [profile] = await listCredentialProfilesWithCounts();
+
+            expect(profile.usageCount).toBe(4);
+            expect(profile.usedBy).toEqual(["mariadb", "mysql", "postgres"]);
+            expect(profile).not.toHaveProperty("data");
+            expect(profile).not.toHaveProperty("primaryAdapters");
+        });
+
+        it("reports a profile nobody uses as unused, within the type asked for", async () => {
+            (prisma.credentialProfile.findMany as any).mockResolvedValue([{ ...baseRow, primaryAdapters: [], sshAdapters: [] }]);
+
+            const [profile] = await listCredentialProfilesWithCounts("USERNAME_PASSWORD");
+
+            expect(profile.usageCount).toBe(0);
+            expect(profile.usedBy).toEqual([]);
+            expect(prisma.credentialProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { type: "USERNAME_PASSWORD" } }));
+        });
+    });
+
     describe("getCredentialProfile", () => {
         it("returns sanitized profile", async () => {
             (prisma.credentialProfile.findUnique as any).mockResolvedValue(baseRow);
@@ -306,6 +369,58 @@ describe("Credential Service", () => {
             ).rejects.toBeInstanceOf(ConflictError);
         });
 
+        it("refuses an SSH login whose username is no plain name while an rsync destination logs in with it", async () => {
+            const sshProfile = { ...baseRow, type: "SSH_KEY" };
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(sshProfile);
+            (prisma.credentialProfile.update as any).mockResolvedValue(sshProfile);
+            (prisma.adapterConfig.count as any).mockResolvedValue(1);
+
+            for (const username of ["ops@10.0.0.5:22", "a:b", "a/b", "a b", "-oProxyCommand=x"]) {
+                await expect(updateCredentialProfile("cred-1", { data: { username, authType: "password", password: "pw" } }), username).rejects.toBeInstanceOf(ValidationError);
+            }
+            expect(prisma.adapterConfig.count).toHaveBeenCalledWith({ where: { primaryCredentialId: "cred-1", adapterId: "rsync" } });
+            expect(prisma.credentialProfile.update).not.toHaveBeenCalled();
+        });
+
+        it("keeps any SSH username for a profile no rsync destination uses, and a plain one for one it does", async () => {
+            const sshProfile = { ...baseRow, type: "SSH_KEY" };
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(sshProfile);
+            (prisma.credentialProfile.update as any).mockResolvedValue(sshProfile);
+
+            (prisma.adapterConfig.count as any).mockResolvedValue(0);
+            await expect(updateCredentialProfile("cred-1", { data: { username: "ops@corp.example", authType: "password", password: "pw" } })).resolves.toBeDefined();
+
+            (prisma.adapterConfig.count as any).mockResolvedValue(1);
+            await expect(updateCredentialProfile("cred-1", { data: { username: "backup-01.ops", authType: "password", password: "pw" } })).resolves.toBeDefined();
+        });
+
+        it("refuses to turn a login into the SSH agent of the server for anyone but a platform admin", async () => {
+            const sshProfile = { ...baseRow, type: "SSH_KEY" };
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(sshProfile);
+            (prisma.credentialProfile.update as any).mockResolvedValue(sshProfile);
+            (prisma.adapterConfig.count as any).mockResolvedValue(0);
+
+            host.mayReachHost.mockResolvedValue(false);
+            await expect(updateCredentialProfile("cred-1", { data: { username: "backup", authType: "agent" } }))
+                .rejects.toThrow(/SSH agent login uses the keys of the server DBackup runs on/);
+            expect(prisma.credentialProfile.update).not.toHaveBeenCalled();
+
+            host.mayReachHost.mockResolvedValue(true);
+            await expect(updateCredentialProfile("cred-1", { data: { username: "backup", authType: "agent" } })).resolves.toBeDefined();
+            expect(prisma.credentialProfile.update).toHaveBeenCalledTimes(1);
+        });
+
+        it("keeps a password or key login open to everyone who may change logins", async () => {
+            const sshProfile = { ...baseRow, type: "SSH_KEY" };
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(sshProfile);
+            (prisma.credentialProfile.update as any).mockResolvedValue(sshProfile);
+            (prisma.adapterConfig.count as any).mockResolvedValue(0);
+            host.mayReachHost.mockResolvedValue(false);
+
+            await expect(updateCredentialProfile("cred-1", { data: { username: "backup", authType: "password", password: "pw" } })).resolves.toBeDefined();
+            expect(host.mayReachHost).not.toHaveBeenCalled();
+        });
+
         it("does not re-validate when data not provided", async () => {
             (prisma.credentialProfile.findUnique as any).mockResolvedValue(baseRow);
             (prisma.credentialProfile.update as any).mockResolvedValue(baseRow);
@@ -363,10 +478,24 @@ describe("Credential Service", () => {
             (prisma.adapterConfig.count as any).mockResolvedValue(0);
             (prisma.credentialProfile.delete as any).mockResolvedValue(baseRow);
 
-            await deleteCredentialProfile("cred-1");
+            await deleteCredentialProfile("cred-1", { by: "u-1" });
             expect(prisma.credentialProfile.delete).toHaveBeenCalledWith({
                 where: { id: "cred-1" },
             });
+            // It waits in Recently deleted, kept in the same transaction as the delete.
+            expect(trash.keepInTrash).toHaveBeenCalledWith(prisma, "credential", "cred-1", "u-1");
+        });
+
+        it("skips Recently deleted for a login deleted permanently", async () => {
+            (prisma.credentialProfile.findUnique as any).mockResolvedValue(baseRow);
+            (prisma.adapterConfig.count as any).mockResolvedValue(0);
+            (prisma.credentialProfile.delete as any).mockResolvedValue(baseRow);
+            trash.keepInTrash.mockClear();
+
+            await deleteCredentialProfile("cred-1", { permanently: true });
+
+            expect(prisma.credentialProfile.delete).toHaveBeenCalled();
+            expect(trash.keepInTrash).not.toHaveBeenCalled();
         });
 
         it("throws NotFoundError when missing", async () => {

@@ -86,6 +86,20 @@ describe('HealthCheckService', () => {
         }));
     });
 
+    it('checks a directory source for read access alone and a destination as before', async () => {
+        prismaMock.adapterConfig.findMany.mockResolvedValue([
+            { id: 'src', name: 'Docker data', adapterId: 'local-filesystem', config: '{}', consecutiveFailures: 0, type: 'storage', storageRole: 'SOURCE' },
+            { id: 'dst', name: 'Backups', adapterId: 'local-filesystem', config: '{}', consecutiveFailures: 0, type: 'storage', storageRole: 'DESTINATION' },
+        ] as any);
+        const ping = vi.fn().mockResolvedValue({ success: true, message: 'OK' });
+        (registry.get as any).mockReturnValue({ id: 'local-filesystem', ping });
+
+        await service.performHealthCheck();
+
+        expect(ping).toHaveBeenCalledWith(expect.anything(), expect.anything(), { role: 'SOURCE' });
+        expect(ping).toHaveBeenCalledWith(expect.anything(), expect.anything(), { role: 'DESTINATION' });
+    });
+
     it('should transition to DEGRADED on first failure', async () => {
         // Arrange
         const mockAdapters = [
@@ -274,6 +288,50 @@ describe('HealthCheckService', () => {
         await service.performHealthCheck();
 
         expect(mockNotify).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing when an air-gapped destination goes, but still records its status', async () => {
+        prismaMock.adapterConfig.findMany.mockResolvedValue([
+            {
+                id: 'usb', name: 'USB rotation', adapterId: 'local-filesystem', config: '{}',
+                consecutiveFailures: 2, type: 'storage', storageRole: 'DESTINATION',
+                metadata: JSON.stringify({ airGapped: true }),
+            },
+        ] as any);
+        prismaMock.systemSetting.findUnique.mockResolvedValue(null);
+        (registry.get as any).mockReturnValue({
+            test: vi.fn().mockResolvedValue({ success: false, message: 'No such directory' })
+        });
+
+        await service.performHealthCheck();
+
+        expect(mockNotify).not.toHaveBeenCalled();
+        expect(prismaMock.adapterConfig.update).toHaveBeenCalledWith(expect.objectContaining({
+            data: expect.objectContaining({ lastStatus: 'OFFLINE' }),
+        }));
+    });
+
+    it('sends nothing when an air-gapped destination comes back, and drops the state left from before it was marked', async () => {
+        prismaMock.adapterConfig.findMany.mockResolvedValue([
+            {
+                id: 'usb', name: 'USB rotation', adapterId: 'local-filesystem', config: '{}',
+                consecutiveFailures: 5, type: 'storage', storageRole: 'DESTINATION',
+                metadata: JSON.stringify({ airGapped: true }),
+            },
+        ] as any);
+        const offlineState = JSON.stringify({ usb: { active: true, lastNotifiedAt: new Date(Date.now() - 3_600_000).toISOString() } });
+        prismaMock.systemSetting.findUnique.mockResolvedValue({ key: 'healthcheck.offline.state', value: offlineState } as any);
+        prismaMock.systemSetting.upsert.mockResolvedValue({} as any);
+        (registry.get as any).mockReturnValue({
+            test: vi.fn().mockResolvedValue({ success: true, message: 'OK' })
+        });
+
+        await service.performHealthCheck();
+
+        expect(mockNotify).not.toHaveBeenCalled();
+        expect(prismaMock.systemSetting.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            update: { value: '{}' },
+        }));
     });
 
     it('should use custom reminder cooldown from notification config', async () => {

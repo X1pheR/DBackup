@@ -1,10 +1,9 @@
 /**
- * Coverage tests for services/config/export.ts and services/config/import.ts.
+ * Coverage tests for services/config/import.ts.
  * Covers branches not exercised by the existing complex lifecycle tests.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { prismaMock } from '@/lib/testing/prisma-mock';
-import { exportConfiguration } from '@/services/config/export';
 import { importConfiguration } from '@/services/config/import';
 import type { RestoreOptions } from '@/lib/types/config-backup';
 
@@ -28,22 +27,6 @@ vi.mock('@/lib/crypto', () => ({
 vi.mock('@/lib/logging/logger', () => ({
   logger: { child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) },
 }));
-
-// Helper: set up empty base mocks for the export function
-function setupEmptyExport() {
-  prismaMock.systemSetting.findMany.mockResolvedValue([]);
-  prismaMock.credentialProfile.findMany.mockResolvedValue([]);
-  prismaMock.adapterConfig.findMany.mockResolvedValue([]);
-  prismaMock.job.findMany
-    .mockResolvedValueOnce([]) // regular jobs query
-    .mockResolvedValueOnce([]); // jobsWithNotifications query
-  prismaMock.jobDestination.findMany.mockResolvedValue([]);
-  prismaMock.apiKey.findMany.mockResolvedValue([]);
-  prismaMock.user.findMany.mockResolvedValue([]);
-  prismaMock.group.findMany.mockResolvedValue([]);
-  prismaMock.ssoProvider.findMany.mockResolvedValue([]);
-  prismaMock.encryptionProfile.findMany.mockResolvedValue([]);
-}
 
 // Helper: minimal valid backup for import tests
 function makeBackup(overrides: Record<string, any> = {}) {
@@ -83,10 +66,13 @@ function setupMinimalImport() {
   prismaMock.group.upsert.mockResolvedValue({} as any);
   prismaMock.group.update.mockResolvedValue({} as any);
   prismaMock.user.findUnique.mockResolvedValue(null);
+  // An account here that a user of the file matches works in the home tenant alone.
+  prismaMock.user.findMany.mockResolvedValue([{ platformRole: null, platformGroupId: null, memberships: [{ tenantId: 'default' }] }] as any);
   prismaMock.user.upsert.mockResolvedValue({} as any);
   prismaMock.user.update.mockResolvedValue({} as any);
   prismaMock.account.upsert.mockResolvedValue({} as any);
   prismaMock.apiKey.upsert.mockResolvedValue({} as any);
+  prismaMock.credentialProfile.findFirst.mockResolvedValue(null);
   prismaMock.credentialProfile.findUnique.mockResolvedValue(null);
   prismaMock.credentialProfile.upsert.mockResolvedValue({} as any);
   prismaMock.credentialProfile.update.mockResolvedValue({} as any);
@@ -98,147 +84,6 @@ function setupMinimalImport() {
   prismaMock.auditLog.upsert.mockResolvedValue({} as any);
   prismaMock.notificationLog.upsert.mockResolvedValue({} as any);
 }
-
-// ---------------------------------------------------------------------------
-
-describe('export.ts - uncovered branches', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('builds jobNotifications map for jobs that have notifications (line 43)', async () => {
-    setupEmptyExport();
-    // Override: second job.findMany call returns a job WITH notifications
-    prismaMock.job.findMany
-      .mockReset()
-      .mockResolvedValueOnce([]) // regular jobs
-      .mockResolvedValueOnce([
-        { id: 'job-1', notifications: [{ id: 'notif-A' }, { id: 'notif-B' }] } as any,
-        { id: 'job-2', notifications: [] } as any,
-      ]);
-
-    const result = await exportConfiguration(false);
-
-    expect(result.jobNotifications['job-1']).toEqual(['notif-A', 'notif-B']);
-    expect(result.jobNotifications['job-2']).toBeUndefined(); // empty array not added
-  });
-
-  it('handles adapter with invalid JSON config gracefully during export (line 53)', async () => {
-    setupEmptyExport();
-    prismaMock.adapterConfig.findMany.mockResolvedValue([
-      { id: 'a1', name: 'Broken', adapterId: 'mysql', type: 'database', config: 'NOT_JSON' },
-    ] as any);
-
-    const result = await exportConfiguration(false);
-
-    expect(result.adapters).toHaveLength(1);
-    // After parse failure, configObj defaults to {} - stripped secret is also {}
-    expect(JSON.parse(result.adapters[0].config)).toEqual({});
-  });
-
-  it('falls back gracefully when profile key decryption fails (lines 123-126)', async () => {
-    const cryptoModule = await import('@/lib/crypto');
-    (cryptoModule.decrypt as any).mockImplementationOnce(() => {
-      throw new Error('Key decrypt failure');
-    });
-
-    setupEmptyExport();
-    prismaMock.encryptionProfile.findMany.mockResolvedValue([
-      { id: 'p1', name: 'My Profile', secretKey: 'DECRYPT_WILL_FAIL', description: null },
-    ] as any);
-
-    // With includeSecrets=true the code tries to decrypt the key - it should catch and return rest
-    const result = await exportConfiguration(true);
-
-    const profile = result.encryptionProfiles.find(p => p.id === 'p1');
-    expect(profile).toBeDefined();
-    expect((profile as any).secretKey).toBeUndefined(); // secretKey stripped on error
-  });
-
-  it('strips hashedKey from API keys when includeSecrets=false (lines 137-140)', async () => {
-    setupEmptyExport();
-    prismaMock.apiKey.findMany.mockResolvedValue([
-      { id: 'k1', name: 'CI Key', hashedKey: 'abc123', userId: 'u1', createdAt: new Date() },
-    ] as any);
-
-    const result = await exportConfiguration(false);
-
-    expect(result.apiKeys).toHaveLength(1);
-    expect(result.apiKeys[0].hashedKey).toBe('');
-  });
-
-  it('preserves hashedKey when includeSecrets=true', async () => {
-    setupEmptyExport();
-    prismaMock.apiKey.findMany.mockResolvedValue([
-      { id: 'k1', name: 'CI Key', hashedKey: 'abc123', userId: 'u1', createdAt: new Date() },
-    ] as any);
-
-    const result = await exportConfiguration(true);
-
-    expect(result.apiKeys[0].hashedKey).toBe('abc123');
-  });
-
-  it('includes statistics when includeStatistics=true (lines 146-152)', async () => {
-    setupEmptyExport();
-    prismaMock.storageSnapshot.findMany.mockResolvedValue([{ id: 'ss1' }] as any);
-    prismaMock.execution.findMany.mockResolvedValue([{ id: 'ex1' }] as any);
-    prismaMock.auditLog.findMany.mockResolvedValue([{ id: 'al1' }] as any);
-    prismaMock.notificationLog.findMany.mockResolvedValue([{ id: 'nl1' }] as any);
-
-    const result = await exportConfiguration({ includeSecrets: false, includeStatistics: true });
-
-    expect(result.statistics).toBeDefined();
-    expect(result.statistics!.storageSnapshots).toHaveLength(1);
-    expect(result.statistics!.executions).toHaveLength(1);
-    expect(result.metadata.includeStatistics).toBe(true);
-  });
-
-  it('omits statistics field when includeStatistics=false (default)', async () => {
-    setupEmptyExport();
-
-    const result = await exportConfiguration(false);
-
-    expect(result.statistics).toBeUndefined();
-  });
-
-  it('handles SSO provider with null clientSecret and null oidcConfig when stripping secrets (lines 77,79 false branches)', async () => {
-    setupEmptyExport();
-    prismaMock.ssoProvider.findMany.mockResolvedValue([
-      {
-        id: 'sso-null', providerId: 'google', name: 'Google', domain: 'example.com',
-        clientSecret: null, oidcConfig: null, clientId: 'cid',
-        createdAt: new Date(), updatedAt: new Date(),
-      },
-    ] as any);
-
-    const result = await exportConfiguration(false);
-
-    const provider = result.ssoProviders.find((p: any) => p.id === 'sso-null');
-    expect(provider).toBeDefined();
-    expect(provider!.clientSecret).toBeNull(); // null stays null (false branch of line 77)
-    expect(provider!.oidcConfig).toBeNull();   // null stays null (false branch of line 79)
-  });
-
-  it('handles SSO oidcConfig without a clientSecret property (line 83 false branch)', async () => {
-    setupEmptyExport();
-    prismaMock.ssoProvider.findMany.mockResolvedValue([
-      {
-        id: 'sso-no-cs', providerId: 'azure', name: 'Azure', domain: 'example.com',
-        clientSecret: 'mysecret',
-        oidcConfig: JSON.stringify({ authorizationUrl: 'https://login.microsoftonline.com' }),
-        clientId: 'azure-cid', createdAt: new Date(), updatedAt: new Date(),
-      },
-    ] as any);
-
-    const result = await exportConfiguration(false);
-
-    const provider = result.ssoProviders.find((p: any) => p.id === 'sso-no-cs');
-    expect(provider!.clientSecret).toBe('');
-    const oidc = JSON.parse(provider!.oidcConfig!);
-    expect(oidc.authorizationUrl).toBeDefined();
-    expect(oidc.clientSecret).toBeUndefined(); // no clientSecret to strip (false branch of line 83)
-  });
-});
 
 // ---------------------------------------------------------------------------
 
@@ -256,7 +101,7 @@ describe('import.ts - uncovered branches', () => {
     } as any);
 
     const backup = makeBackup({
-      groups: [{ id: 'g1', name: 'Admin', permissions: [], createdAt: new Date(), updatedAt: new Date() }],
+      groups: [{ id: 'g1', name: 'Admin', permissions: '[]', createdAt: new Date(), updatedAt: new Date() }],
       users: [{ id: 'backup-user-id', email: 'shared@example.com', groupId: null, accounts: [] }],
     });
 
@@ -464,21 +309,25 @@ describe('import.ts - uncovered branches', () => {
     );
   });
 
-  it('merges group, remaps user groupId, and remaps auditLog userId via userIdMap (lines 223-227, 243, 365)', async () => {
-    // Group merge: existing group with same name but different ID
-    prismaMock.group.findUnique.mockResolvedValueOnce({
+  it('merges group, turns the remapped user groupId into a membership in the home tenant, and remaps auditLog userId via userIdMap', async () => {
+    // Group merge: existing group with same name but different ID, found by name in the home
+    // tenant, then whether the id of the file is the group with every permission here (it is no
+    // group here), then the check that the remapped group exists
+    prismaMock.group.findFirst.mockResolvedValueOnce({
       id: 'db-group-id',
       name: 'Admins',
       permissions: [],
     } as any);
+    prismaMock.group.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'db-group-id' } as any);
 
-    // User email lookup: existing user with same email but different ID
-    prismaMock.user.findUnique
-      .mockResolvedValueOnce({ id: 'db-user-id', email: 'admin@example.com' } as any) // email lookup
-      .mockResolvedValueOnce({ id: 'db-user-id' } as any); // auditLog userId FK check
+    // User email lookup: existing user with same email but different ID. The auditLog userId
+    // needs no lookup, the restore knows the user it just wrote.
+    prismaMock.user.findUnique.mockResolvedValueOnce({ id: 'db-user-id', email: 'admin@example.com' } as any);
 
     const backup = makeBackup({
-      groups: [{ id: 'backup-group-id', name: 'Admins', permissions: [], createdAt: new Date(), updatedAt: new Date() }],
+      groups: [{ id: 'backup-group-id', name: 'Admins', permissions: '[]', createdAt: new Date(), updatedAt: new Date() }],
       users: [{
         id: 'backup-user-id',
         email: 'admin@example.com',
@@ -503,13 +352,67 @@ describe('import.ts - uncovered branches', () => {
     expect(prismaMock.group.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'db-group-id' } }),
     );
-    // User was updated with remapped groupId (line 243)
+    // User was merged by email, and the group of the file is no field of the user any more
     expect(prismaMock.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'db-user-id' } }),
     );
+    for (const [call] of (prismaMock.user.update as any).mock.calls) expect(call.data).not.toHaveProperty('groupId');
+    // The remapped group became the membership of the merged user in the home tenant
+    expect(prismaMock.tenantMembership.upsert).toHaveBeenCalledWith({
+      where: { userId_tenantId: { userId: 'db-user-id', tenantId: 'default' } },
+      create: { userId: 'db-user-id', tenantId: 'default', groupId: 'db-group-id' },
+      update: { groupId: 'db-group-id' },
+    });
+    // A member of an ordinary group stays no platform admin
+    expect(prismaMock.user.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ platformRole: 'ADMIN' }) }));
     // AuditLog was upserted with remapped userId (line 365)
     const auditCall = (prismaMock.auditLog.upsert as any).mock.calls[0][0];
     expect(auditCall.create.userId).toBe('db-user-id');
+  });
+
+  it('turns the SuperAdmin group of a file into the full access group here and makes its members platform admins', async () => {
+    prismaMock.group.findFirst.mockResolvedValueOnce({ id: 'db-full-access' } as any);
+    prismaMock.group.findUnique.mockResolvedValueOnce({ id: 'db-full-access' } as any); // the remapped group exists
+
+    const backup = makeBackup({
+      groups: [{ id: 'backup-super', name: 'SuperAdmin', permissions: '[]', createdAt: new Date(), updatedAt: new Date() }],
+      users: [{ id: 'u-root', email: 'root@example.com', groupId: 'backup-super', accounts: [] }],
+    });
+
+    await importConfiguration(backup as any, 'OVERWRITE', { settings: true, adapters: true, jobs: true, users: true, sso: true, profiles: true, statistics: true });
+
+    // No group by the old name is written, the one with every permission takes its place
+    expect(prismaMock.group.upsert).not.toHaveBeenCalled();
+    expect(prismaMock.group.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { fullAccess: true } }));
+    expect(prismaMock.tenantMembership.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: { userId: 'u-root', tenantId: 'default', groupId: 'db-full-access' },
+    }));
+    expect(prismaMock.user.update).toHaveBeenCalledWith({ where: { id: 'u-root' }, data: { platformRole: 'ADMIN', platformGroupId: null } });
+  });
+
+  it('keeps an ordinary group of a file apart from the group with every permission that shares its name', async () => {
+    // The file's Admin finds the full access Admin here by name, no group by its id, then a free
+    // name for itself, then the check that the group its member goes into exists.
+    prismaMock.group.findFirst
+      .mockResolvedValueOnce({ id: 'db-full-access', name: 'Admin', permissions: '[]', fullAccess: true } as any)
+      .mockResolvedValueOnce(null);
+    prismaMock.group.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'db-imported' } as any);
+    prismaMock.group.create.mockResolvedValueOnce({ id: 'db-imported' } as any);
+
+    const backup = makeBackup({
+      groups: [{ id: 'backup-admin', name: 'Admin', permissions: '["jobs:read"]', createdAt: new Date(), updatedAt: new Date() }],
+      users: [{ id: 'u-lena', email: 'lena@example.com', groupId: 'backup-admin', accounts: [] }],
+    });
+
+    const { notes } = await importConfiguration(backup as any, 'OVERWRITE', { settings: true, adapters: true, jobs: true, users: true, sso: true, profiles: true, statistics: true });
+
+    expect(prismaMock.group.update).not.toHaveBeenCalled();
+    expect(prismaMock.group.create).toHaveBeenCalledWith({ data: { name: 'Admin (imported)', permissions: '["jobs:read"]' }, select: { id: true } });
+    expect(prismaMock.tenantMembership.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: { userId: 'u-lena', tenantId: 'default', groupId: 'db-imported' },
+    }));
+    expect(prismaMock.user.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ platformRole: 'ADMIN' }) }));
+    expect(notes).toContain('The group Admin of the file came in as Admin (imported), since Admin holds every permission here.');
   });
 
   it('restores job destinations and job notifications with adapter ID remapping (lines 182-205)', async () => {
@@ -678,6 +581,22 @@ describe('import.ts - uncovered branches', () => {
     expect(prismaMock.execution.upsert).not.toHaveBeenCalled();
   });
 
+  it('gives an SSO provider of an older file the scopes DBackup asks for, and keeps a list set by hand', async () => {
+    const backup = makeBackup({
+      ssoProviders: [
+        { id: 'sso-old', providerId: 'google', clientId: null, clientSecret: null, oidcConfig: JSON.stringify({ clientId: 'g', scope: 'openid email' }), name: 'Google', domain: 'example.com' },
+        { id: 'sso-own', providerId: 'okta', clientId: null, clientSecret: null, oidcConfig: JSON.stringify({ clientId: 'o', scopes: ['openid', 'groups'] }), name: 'Okta', domain: 'okta.com' },
+      ],
+    });
+
+    await importConfiguration(backup as any, 'OVERWRITE');
+
+    const written = prismaMock.ssoProvider.upsert.mock.calls.map(([args]: any) => JSON.parse(args.create.oidcConfig));
+    expect(written[0].scopes).toEqual(['openid', 'profile', 'email']);
+    expect(written[0]).not.toHaveProperty('scope');
+    expect(written[1].scopes).toEqual(['openid', 'groups']);
+  });
+
   it('re-encrypts SSO oidcConfig fields - clientId present but no clientSecret (lines 309-310 false branch)', async () => {
     const backup = makeBackup({
       ssoProviders: [{
@@ -757,7 +676,8 @@ describe('import.ts - uncovered branches', () => {
   });
 
   it('restores API key as-is when userId is not in userIdMap (line 284 false branch)', async () => {
-    // No users in backup -> userIdMap is empty -> userId is not remapped
+    // No users in backup -> userIdMap is empty -> userId is not remapped. The user is here already.
+    prismaMock.user.findUnique.mockResolvedValueOnce({ id: 'existing-user-id' } as any);
     const backup = makeBackup({
       users: [],
       apiKeys: [{ id: 'k1', name: 'Direct Key', hashedKey: 'abc123hash', userId: 'existing-user-id' }],
@@ -781,6 +701,8 @@ describe('import.ts - uncovered branches', () => {
   });
 
   it('restores job destination without configId remapping when adapter not in adapterIdMap (line 185 false)', async () => {
+    // The destination is here under its own id, it did not merge.
+    prismaMock.adapterConfig.findUnique.mockResolvedValueOnce({ id: 'unknown-adapter-id' } as any);
     const backup = makeBackup({
       jobs: [{ id: 'job-1', name: 'Job 1', sourceId: null, encryptionProfileId: null }],
       jobDestinations: [{
@@ -798,6 +720,8 @@ describe('import.ts - uncovered branches', () => {
   });
 
   it('restores job notifications with adapter IDs not in adapterIdMap using original IDs (line 200 ?? fallback)', async () => {
+    // The channel is here under its own id, it did not merge.
+    prismaMock.adapterConfig.findUnique.mockResolvedValueOnce({ id: 'unknown-notif-id' } as any);
     const backup = makeBackup({
       jobs: [{ id: 'job-1', name: 'Job 1', sourceId: null, encryptionProfileId: null }],
       jobNotifications: {
@@ -827,48 +751,6 @@ describe('import.ts - uncovered branches', () => {
     expect(prismaMock.account.upsert).not.toHaveBeenCalled();
   });
 
-  // ---------------------------------------------------------------------------
-  // Credential Profile - export branch coverage
-  // ---------------------------------------------------------------------------
-
-  it('decrypts credential profile data when includeSecrets=true (happy path)', async () => {
-    setupEmptyExport();
-    prismaMock.credentialProfile.findMany.mockResolvedValue([
-      { id: 'cp1', name: 'SSH Key', description: null, type: 'ssh', data: 'ENC_s3cr3t', createdAt: new Date(), updatedAt: new Date() },
-    ] as any);
-
-    const result = await exportConfiguration(true);
-
-    // decrypt('ENC_s3cr3t') returns 's3cr3t' (mock removes ENC_ prefix)
-    expect(result.credentialProfiles[0].data).toBe('s3cr3t');
-  });
-
-  it('falls back to empty data string when credential profile decrypt fails (error branch)', async () => {
-    const cryptoModule = await import('@/lib/crypto');
-    (cryptoModule.decrypt as any).mockImplementationOnce(() => {
-      throw new Error('Decryption error');
-    });
-
-    setupEmptyExport();
-    prismaMock.credentialProfile.findMany.mockResolvedValue([
-      { id: 'cp-bad', name: 'Broken Creds', description: null, type: 'ssh', data: 'corrupted', createdAt: new Date(), updatedAt: new Date() },
-    ] as any);
-
-    const result = await exportConfiguration(true);
-
-    expect(result.credentialProfiles[0].data).toBe('');
-  });
-
-  it('strips credential profile data when includeSecrets=false', async () => {
-    setupEmptyExport();
-    prismaMock.credentialProfile.findMany.mockResolvedValue([
-      { id: 'cp2', name: 'DB Creds', description: null, type: 'database', data: 'ENC_password', createdAt: new Date(), updatedAt: new Date() },
-    ] as any);
-
-    const result = await exportConfiguration(false);
-
-    expect(result.credentialProfiles[0].data).toBe('');
-  });
 });
 
 describe('import.ts - credential profile branches', () => {
@@ -878,7 +760,7 @@ describe('import.ts - credential profile branches', () => {
   });
 
   it('upserts credential profile when no name collision exists', async () => {
-    // findUnique returns null for name check (from setupMinimalImport default)
+    // findFirst returns null for the name check, names are unique per tenant (from setupMinimalImport default)
     const backup = makeBackup({
       credentialProfiles: [
         { id: 'cp1', name: 'SSH Key', type: 'ssh', data: 'plain-secret', description: null, createdAt: new Date(), updatedAt: new Date() },
@@ -906,10 +788,9 @@ describe('import.ts - credential profile branches', () => {
   });
 
   it('merges credential profile by name collision and builds credentialIdMap for adapter remapping', async () => {
-    // Name lookup: existing profile with same name but different ID
-    prismaMock.credentialProfile.findUnique
-      .mockResolvedValueOnce({ id: 'db-cp-id', name: 'SSH Key' } as any) // name lookup
-      .mockResolvedValue({ id: 'db-cp-id' } as any); // adapter FK existence checks
+    // Name lookup: existing profile with same name but different ID, by findFirst since a name is unique per tenant
+    prismaMock.credentialProfile.findFirst.mockResolvedValueOnce({ id: 'db-cp-id', name: 'SSH Key' } as any);
+    prismaMock.credentialProfile.findUnique.mockResolvedValue({ id: 'db-cp-id' } as any); // adapter FK existence checks
 
     const backup = makeBackup({
       credentialProfiles: [

@@ -12,9 +12,20 @@ import http from "node:http";
 
 import type { ContainerInfo, DockerEngine, VolumeInfo } from "./types";
 import { COUNT_COMMAND } from "../temp-container";
+import { assertVolumeName } from "../volume-name";
 
 /** Where the mounted volumes appear inside a helper container. */
 export const MOUNT_ROOT = "/vol";
+
+/**
+ * A named volume mounted into a helper, typed as a volume. A string bind reads a source that starts
+ * with `/` as a folder of the host, a mount of type volume never does, and the name is checked first
+ * as well, see `volume-name.ts`.
+ */
+function volumeMount(name: string, target: string) {
+    assertVolumeName(name);
+    return { Type: "volume" as const, Source: name, Target: target };
+}
 
 /**
  * Reads `<volume> <count>` lines out of the helper's output.
@@ -79,12 +90,13 @@ export function createDockerodeEngine(options: DockerodeEngineOptions): DockerEn
     let closed = false;
 
     const toVolume = (raw: {
-        Name: string; Driver: string; Mountpoint?: string; Labels?: Record<string, string> | null;
+        Name: string; Driver: string; Mountpoint?: string; Labels?: Record<string, string> | null; CreatedAt?: string;
     }): VolumeInfo => ({
         name: raw.Name,
         driver: raw.Driver,
         ...(raw.Mountpoint ? { mountpoint: raw.Mountpoint } : {}),
         labels: raw.Labels ?? {},
+        ...(raw.CreatedAt ? { createdAt: raw.CreatedAt } : {}),
     });
 
     const toContainer = (raw: {
@@ -122,6 +134,7 @@ export function createDockerodeEngine(options: DockerodeEngineOptions): DockerEn
         },
 
         async createVolume(name) {
+            assertVolumeName(name);
             await docker.createVolume({ Name: name });
         },
 
@@ -142,7 +155,7 @@ export function createDockerodeEngine(options: DockerodeEngineOptions): DockerEn
             const container = await docker.createContainer({
                 Image: helperImage,
                 Cmd: ["sh", "-c", `rm -rf ${MOUNT_ROOT}/..?* ${MOUNT_ROOT}/.[!.]* ${MOUNT_ROOT}/* 2>/dev/null; exit 0`],
-                HostConfig: { Binds: [`${name}:${MOUNT_ROOT}`] },
+                HostConfig: { Mounts: [volumeMount(name, MOUNT_ROOT)] },
             });
 
             try {
@@ -159,11 +172,46 @@ export function createDockerodeEngine(options: DockerodeEngineOptions): DockerEn
         },
 
         async containersUsingVolume(name) {
+            // The filter also matches the destination of a mount and the folder of a bind.
+            assertVolumeName(name);
             const list = await docker.listContainers({
                 all: true,
                 filters: { volume: [name] },
             });
             return list.map(toContainer);
+        },
+
+        async listContainers() {
+            const list = await docker.listContainers({ all: true });
+            return list.map((raw) => ({
+                ...toContainer(raw),
+                image: raw.Image,
+                mounts: (raw.Mounts ?? []).map((mount) => ({
+                    type: mount.Type,
+                    ...(mount.Type === "volume" && mount.Name ? { volume: mount.Name } : {}),
+                    destination: mount.Destination,
+                })),
+            }));
+        },
+
+        async volumeSizes() {
+            // Dialled by hand because dockerode's df() sends no query, and type=volume spares
+            // the daemon measuring images and build cache nobody asked about. A daemon older
+            // than API 1.42 ignores the filter and measures everything, which is slower and
+            // gives the same answer.
+            const data = await new Promise<{ Volumes?: Array<{ Name: string; UsageData?: { Size?: number } | null }> | null }>((resolve, reject) => {
+                docker.modem.dial(
+                    { path: "/system/df?", method: "GET", options: { type: "volume" }, statusCodes: { 200: true, 400: "bad parameter", 500: "server error" } },
+                    (err: unknown, result: unknown) => (err ? reject(err) : resolve(result as never)),
+                );
+            });
+            const sizes = new Map<string, number>();
+            for (const volume of data.Volumes ?? []) {
+                const size = volume.UsageData?.Size;
+                // -1 is Docker for "not measured", which is what a volume of another driver gets.
+                if (typeof size === "number" && size >= 0) sizes.set(volume.Name, size);
+            }
+            return sizes;
         },
 
         async stopContainer(id) {
@@ -201,12 +249,13 @@ export function createDockerodeEngine(options: DockerodeEngineOptions): DockerEn
         },
 
         async createMountContainer(volumes, image, labels) {
+            const mounts = volumes.map((name) => volumeMount(name, `${MOUNT_ROOT}/${name}`));
             const container = await docker.createContainer({
                 Image: image,
                 // Run at most once, to count. The export works whether or not it ever ran.
                 Cmd: COUNT_COMMAND,
                 Labels: labels,
-                HostConfig: { Binds: volumes.map((name) => `${name}:${MOUNT_ROOT}/${name}`) },
+                HostConfig: { Mounts: mounts },
             });
             return container.id;
         },
