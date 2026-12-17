@@ -2,6 +2,12 @@
 
 All notable changes to DBackup are documented here.
 
+## v5.1.0-x1pher.1 - Maintained compatibility with official 5.1.0
+
+- Retain the five existing upstream-bound SMB, SFTP and inventory corrections (#183, #187, #247, #249, #251).
+- Preserve the existing remote scan evidence contract and invalidate it on local edits. No new scheduler or retention changes.
+- Adopt official bounded sidecar reads and folder-scoped incremental retention; remove the superseded v3-specific implementations.
+
 ## v5.1.0 - Cloudflare D1 Backups, Pushover Notification & Security Fixes
 *Released: Nov 28, 2026*
 
