@@ -128,6 +128,7 @@ export const CACHE_MIN_READABLE_VERSION = 2;
 interface CachedListing {
     v: number;
     files: RichFileInfo[];
+    scannedAt?: string;
 }
 
 /** How long a destination whose listing failed is left alone before a background refresh asks it again. */
@@ -190,8 +191,8 @@ function parseCachedListing(json: string): CachedListing {
     return parsed as CachedListing;
 }
 
-function serializeCachedListing(files: RichFileInfo[], version = CACHE_SCHEMA_VERSION): string {
-    return JSON.stringify({ v: version, files } satisfies CachedListing);
+function serializeCachedListing(files: RichFileInfo[], version = CACHE_SCHEMA_VERSION, scannedAt?: string): string {
+    return JSON.stringify({ v: version, files, scannedAt } satisfies CachedListing);
 }
 
 
@@ -591,7 +592,7 @@ export class StorageService {
         const newFiles = [...remoteBackups.filter(f => !cachedPathSet.has(f.path)), ...rewritten];
 
         if (removedPaths.size === 0 && newFiles.length === 0) {
-            await this.writeListingRow(adapterConfigId, tenantId, { cachedAt: new Date() });
+            await this.writeListingRow(adapterConfigId, tenantId, { filesJson: serializeCachedListing(cachedFiles, CACHE_SCHEMA_VERSION, new Date(listingStartedAt).toISOString()), cachedAt: new Date() });
             return;
         }
 
@@ -627,7 +628,7 @@ export class StorageService {
             updatedFiles = [...updatedFiles, ...enrichedNew];
         }
 
-        await this.writeListingRow(adapterConfigId, tenantId, { filesJson: serializeCachedListing(updatedFiles), cachedAt: new Date() });
+        await this.writeListingRow(adapterConfigId, tenantId, { filesJson: serializeCachedListing(updatedFiles, CACHE_SCHEMA_VERSION, new Date(listingStartedAt).toISOString()), cachedAt: new Date() });
         log.debug("Reconciled storage cache", { adapterConfigId, tenantId, removed: removedPaths.size, added: newFiles.length - rewritten.length, rewritten: rewritten.length });
     }
 
@@ -776,6 +777,7 @@ export class StorageService {
         const found = await findDestination(adapterConfigId, tenantId);
         const { adapter, config } = await openRow(found.row, found.mode);
 
+        const scannedAt = new Date().toISOString();
         const allFiles = (await adapter.list(config, "")).filter(f => {
             const p = f.path.replace(/\\/g, '/');
             return !p.startsWith('.dbackup/') && !p.startsWith('/.dbackup/');
@@ -833,7 +835,7 @@ export class StorageService {
 
         // Persist to cache (full list without typeFilter applied). Awaited, so a page that asks
         // again once the listing is done reads the new list. A failed write never fails the listing.
-        const jsonStr = serializeCachedListing(results);
+        const jsonStr = serializeCachedListing(results, CACHE_SCHEMA_VERSION, scannedAt);
         await runAsTenant(tenantId, () => prisma.storageListCache.upsert({
             where:  { adapterConfigId_tenantId: { adapterConfigId, tenantId } },
             create: { adapterConfigId, tenantId, filesJson: jsonStr, cachedAt: listedAt },

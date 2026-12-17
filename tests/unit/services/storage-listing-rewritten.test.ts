@@ -85,7 +85,7 @@ describe("listing freshness during local mutations", () => {
     it("does not refresh the remote listing timestamp when a cached row is updated", async () => {
         vi.spyOn(service, "listingTenant").mockResolvedValue("default");
         vi.spyOn(service, "loadCurrentCache").mockResolvedValue({
-            v: CACHE_SCHEMA_VERSION, files: [{ path: PATH, size: 100 }],
+            v: CACHE_SCHEMA_VERSION, files: [{ path: PATH, size: 100 }], scannedAt: FIRST_RUN,
         });
         const write = vi.spyOn(service, "writeListingRow").mockResolvedValue(undefined);
 
@@ -93,6 +93,7 @@ describe("listing freshness during local mutations", () => {
 
         expect(write).toHaveBeenCalledOnce();
         expect(write.mock.calls[0][2]).not.toHaveProperty("cachedAt");
+        expect(JSON.parse(write.mock.calls[0][2].filesJson!)).not.toHaveProperty("scannedAt");
         expect(JSON.parse(write.mock.calls[0][2].filesJson!).files[0].size).toBe(120);
     });
 });
@@ -126,7 +127,9 @@ describe("the reconciliation of a listing", () => {
         await service.runReconcile("wasabi", "default");
 
         expect(mockReadListedSidecars.mock.calls[0][2].map((file: { path: string }) => file.path)).toEqual([`${PATH}.meta.json`]);
-        const files = JSON.parse(write.mock.calls[0][2].filesJson!).files;
+        const payload = JSON.parse(write.mock.calls[0][2].filesJson!);
+        expect(Number.isFinite(Date.parse(payload.scannedAt))).toBe(true);
+        const files = payload.files;
         expect(files).toHaveLength(1);
         expect(files[0]).toMatchObject({ path: PATH, size: 120, createdAt: SECOND_RUN });
     });
@@ -138,6 +141,9 @@ describe("the reconciliation of a listing", () => {
         await service.runReconcile("wasabi", "default");
 
         expect(mockReadListedSidecars).not.toHaveBeenCalled();
-        expect(write.mock.calls[0][2].filesJson).toBeUndefined();
+        const payload = JSON.parse(write.mock.calls[0][2].filesJson!);
+        expect(payload.files).toEqual([cachedRow]);
+        expect(Number.isFinite(Date.parse(payload.scannedAt))).toBe(true);
+        expect(Date.parse(payload.scannedAt)).toBeLessThanOrEqual(write.mock.calls[0][2].cachedAt!.getTime());
     });
 });
